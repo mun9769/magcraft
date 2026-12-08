@@ -1,0 +1,13 @@
+[package]
+name = "magcraft-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+chrono = "0.4.45"
+faer = { version = "0.24.4", default-features = false, features = ["std", "sparse-linalg"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+spade = "2.15.1"

@@ -1,0 +1,23 @@
+[package]
+name = "magcraft-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "MagCraft desktop application"
+
+[[bin]]
+name = "magcraft"
+path = "src/main.rs"
+
+[dependencies]
+magcraft-core = { path = "../magcraft-core" }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+egui_extras = { version = "0.38", default-features = false }
+egui_plot = "0.39"
+rfd = "0.15"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+winresource = "0.1"

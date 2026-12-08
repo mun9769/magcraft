@@ -1,0 +1,15 @@
+[package]
+name = "magcraft-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "MagCraft command line: run parametric sweeps without the window"
+
+[[bin]]
+name = "magcraft-cli"
+path = "src/main.rs"
+
+[dependencies]
+magcraft-core = { path = "../magcraft-core" }

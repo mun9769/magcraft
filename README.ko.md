@@ -1,0 +1,220 @@
+<p align="center">
+  <img src="docs/img/icon.png" width="96" alt="MagCraft 아이콘">
+</p>
+
+<h1 align="center">MagCraft</h1>
+
+<p align="center">
+  <b>영구자석 모터를 위한 2차원 유한요소 설계 · 파라메트릭 스윕 프로그램</b><br>
+  다운로드 → 압축 풀기 → 더블클릭. 설치 프로그램도, 라이선스 서버도, Python·MATLAB도 필요 없습니다.
+</p>
+
+<p align="center">
+  <a href="https://github.com/mun9769/magcraft/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/mun9769/magcraft?label=download&color=2563eb"></a>
+  <a href="https://github.com/mun9769/magcraft/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/mun9769/magcraft/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-555">
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-555"></a>
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <b>한국어</b>
+</p>
+
+![MagCraft: V형 IPM 모터의 자속밀도와 자속선](docs/img/field.png)
+
+치수 몇 개만 넣으면 MagCraft가 모터 단면을 그리고, 메시를 만들고,
+dq 전류 격자 × 회전자 위치마다 비선형 정자장 해석을 수행합니다.
+결과로 토크·쇄교자속 맵, 토크 리플, 파형, MTPA, 토크-속도 곡선, 효율 맵, 자장 애니메이션을 얻습니다.
+모든 계산은 내 컴퓨터에서, 약 13 MB짜리 프로그램 하나로 끝납니다.
+
+---
+
+## 다운로드
+
+| 운영체제 | 파일 | 다음 단계 |
+|---|---|---|
+| **Windows 10 / 11** (64비트) | [**MagCraft-windows-x64.zip**](https://github.com/mun9769/magcraft/releases/latest/download/MagCraft-windows-x64.zip) | 압축 풀고 `magcraft.exe` 실행 |
+| **macOS 11 이상** (Apple Silicon · Intel 모두) | [**MagCraft-macos-universal.zip**](https://github.com/mun9769/magcraft/releases/latest/download/MagCraft-macos-universal.zip) | 압축 풀고 `MagCraft.app`을 응용 프로그램 폴더로 |
+| **Linux** (x86-64) | [**MagCraft-linux-x64.tar.gz**](https://github.com/mun9769/magcraft/releases/latest/download/MagCraft-linux-x64.tar.gz) | 압축 풀고 `./magcraft` 실행 |
+
+전체 릴리스 목록: <https://github.com/mun9769/magcraft/releases>
+
+### Windows 사용자
+
+1. **MagCraft-windows-x64.zip**을 받아 원하는 곳(예: 바탕화면)에 압축을 풉니다. 관리자 권한은 필요 없습니다.
+2. **`magcraft.exe`**를 더블클릭합니다.
+3. 처음 실행할 때 *"Windows의 PC 보호"* 창이 뜰 수 있습니다. 코드 서명이 없는 프로그램이라서 그렇습니다.
+   **추가 정보 → 실행**을 누르세요. 한 번만 하면 됩니다.
+
+삭제는 폴더를 지우면 끝입니다. 설정은 `%APPDATA%\MagCraft`에 저장됩니다.
+
+### Mac 사용자
+
+1. **MagCraft-macos-universal.zip**을 받습니다. Safari는 보통 자동으로 압축을 풀고, 아니면 zip을 더블클릭하세요.
+2. **MagCraft.app**을 **응용 프로그램(Applications)** 폴더로 끌어다 놓습니다.
+3. Apple 공증(notarization)을 받지 않은 앱이라 처음 한 번은 아래 중 하나가 필요합니다.
+   - MagCraft.app을 **우클릭(또는 Control+클릭) → 열기 → 열기**
+   - 한 번 실행을 시도한 뒤 **시스템 설정 → 개인정보 보호 및 보안**으로 가서 맨 아래 **그래도 열기(Open Anyway)** 클릭
+   - 터미널에서:
+     ```sh
+     xattr -dr com.apple.quarantine /Applications/MagCraft.app
+     ```
+   그다음부터는 더블클릭으로 바로 열립니다.
+
+같은 파일이 Apple Silicon(M1 ~ M4)과 Intel Mac 양쪽에서 네이티브로 동작합니다.
+명령줄 도구 `magcraft-cli`도 같은 zip 안에 들어 있습니다.
+
+### Linux 사용자
+
+```sh
+tar xzf MagCraft-linux-x64.tar.gz
+cd MagCraft-linux-x64
+./magcraft
+```
+
+X11 또는 Wayland 데스크톱과 OpenGL이 필요합니다(일반적인 데스크톱이면 이미 있습니다).
+
+### 소스에서 직접 빌드
+
+[Rust](https://rustup.rs)를 설치한 뒤:
+
+```sh
+git clone https://github.com/mun9769/magcraft
+cd magcraft
+cargo run --release -p magcraft-app      # 데스크톱 앱
+cargo run --release -p magcraft-cli      # 명령줄
+```
+
+---
+
+## 2분 만에 써 보기
+
+1. MagCraft를 실행하고 시작 화면에서 **Example: V-shape IPM**을 누릅니다.
+2. **Run sweep**(또는 **F5**)을 누릅니다. 전류 81점 × 회전자 위치 31개가 몇 초 안에 풀립니다.
+3. **Results**에서 **Maps**, **Waveforms**, **Torque-speed**, **Field** 탭을 차례로 봅니다.
+4. **Rotor**에서 자석 폭 같은 치수를 바꾸고 다시 돌려 보세요. 모든 실행 결과가 남아 있어서 서로 바꿔 가며 볼 수 있습니다.
+
+---
+
+## 주요 기능
+
+### 치수로 모터 모델링
+
+고정자·회전자·권선을 단위와 설명이 붙은 치수로 입력합니다. 회전자는 **V형 매입형(IPM)**과
+**표면부착형(SPM)** 두 종류입니다. 입력하는 즉시 단면이 다시 그려지고, 형상 검사가
+*"인접 극의 포켓이 겹침"*처럼 무엇이 잘못됐는지 알려 줍니다.
+
+![Machine 화면: 전체 단면, 핵심 수치, 속성 패널](docs/img/machine.png)
+
+| 회전자 (IPM) | 표면부착형 예제 (10극 12슬롯) |
+|---|---|
+| ![Rotor 화면](docs/img/rotor.png) | ![SPM 예제](docs/img/spm-machine.png) |
+
+### 권선
+
+극수·슬롯수·코일 피치로 권선 배치를 자동 생성합니다(2층 분포권, 집중권 모두 지원).
+슬롯 배치표, 권선계수, 직렬 턴수, 해석에 쓰인 대칭(주기/반주기 섹터)을 보여 줍니다.
+
+![Winding 화면](docs/img/winding.png)
+
+### 재료
+
+무방향성 전기강판, CoFe, NdFeB 등급별, 본드 NdFeB, 페라이트, 구리, 공기를 기본 제공합니다.
+강판은 B-H 점을 텍스트로 편집해서, 자석은 Br·μr·온도계수를 넣어서 직접 추가할 수 있습니다.
+B-H 곡선은 로그 축으로 그려집니다.
+
+![Materials 화면](docs/img/materials.png)
+
+### 메시
+
+자체 메셔를 내장했습니다. 공극에서는 촘촘하고 멀어질수록 굵어지는 메시를 만듭니다.
+최소 대칭 섹터만 해석하고, 회전자는 공극 슬라이딩 경계를 따라 돌아갑니다.
+
+![Mesh 화면](docs/img/mesh.png)
+
+### 파라메트릭 스윕
+
+- **Id / Iq** 또는 **전류 / 위상각** 전류 격자
+- 전기각 한 주기 동안의 회전자 위치
+- 선택 사항인 **설계 변수**: 자석 폭, V 각도, 공극 등 아무 치수나 여러 값으로 바꿔 가며 스윕 전체를 반복합니다.
+- 작업 스레드 수 지정, 기본값은 **낮은 프로세스 우선순위**(긴 스윕 중에도 컴퓨터를 계속 쓸 수 있음)
+
+![Sweep 화면: dq 평면의 운전점과 전류 제한](docs/img/sweep.png)
+
+### 결과
+
+| | |
+|---|---|
+| **Maps**: dq 평면의 토크·리플·λd·λq 맵. 등고선, MTPA 선, 전류 제한 원이 함께 표시되고 클릭으로 점을 고릅니다. | ![Maps](docs/img/maps.png) |
+| **Waveforms**: 회전자 위치에 따른 토크(평균·리플), abc 또는 dq 쇄교자속 | ![Waveforms](docs/img/waveforms.png) |
+| **Torque-speed**: 기저 속도까지 MTPA, 그 위로는 전압 타원 안에서 약계자 운전. 출력 곡선과 효율 맵(동손 기준)을 함께 보여 줍니다. | ![Torque-speed](docs/img/torque-speed.png) |
+| **Field**: 전체 모터의 \|B\| 색상과 자속선, 회전자 위치에 따른 애니메이션 | ![Field](docs/img/field.png) |
+| **Compare**: 설계안별 비교(전류 제한 내 최대 토크, 리플) | ![Compare](docs/img/compare.png) |
+| **Table**: 풀린 모든 운전점, 클릭 한 번으로 CSV 복사 | ![Table](docs/img/table.png) |
+
+### 구동 조건
+
+DC 링크 전압, 전류 제한, 최고 속도, 상저항(0으로 두면 권선에서 자동 추정)을 입력합니다.
+재해석 없이 마지막 스윕 결과로 토크-속도 곡선이 바로 갱신됩니다.
+
+![Drive 화면](docs/img/drive.png)
+
+### 세 가지 스타일
+
+**Clean**(밝은 테마), **Ocean**(밝은 작업 영역 + 어두운 사이드바), **Graphite**(짙은 회색)를
+오른쪽 위에서 바꿀 수 있습니다.
+
+| Ocean | Graphite |
+|---|---|
+| ![Ocean 스타일](docs/img/ocean-maps.png) | ![Graphite 스타일](docs/img/graphite-field.png) |
+
+### 명령줄
+
+같은 솔버를 창 없이 쓸 수 있습니다. 스크립트, 서버, 밤샘 스윕에 알맞습니다.
+
+```sh
+magcraft-cli example ipm motor.magcraft.json      # 예제 프로젝트 생성
+magcraft-cli check   motor.magcraft.json          # 형상 검사
+magcraft-cli run     motor.magcraft.json --threads 8
+magcraft-cli point   motor.magcraft.json -60 80   # 운전점 하나만 해석
+magcraft-cli drive   motor_results/20261209_101500 # 끝난 실행의 토크-속도
+```
+
+---
+
+## 파일 구조
+
+- **프로젝트**는 사람이 읽을 수 있는 JSON 파일 하나(`*.magcraft.json`)입니다. 형상, 재료, 스윕, 구동 조건이 모두 들어 있습니다.
+- **실행 결과**는 프로젝트 옆 폴더(`<프로젝트>_results/<YYYYMMDD_HHMMSS>/`)에
+  `results.json`, `summary.csv`, `waveforms.csv`, `log.txt`로 저장됩니다. CSV는 Excel, MATLAB, Python에서 바로 열립니다.
+
+## 해석 방법
+
+공개된 교과서 이론만으로 작성했고, 상용 소프트웨어의 데이터·파일 형식·코드는 전혀 쓰지 않았습니다.
+
+- 자기 벡터 포텐셜 A<sub>z</sub> 기반 2차원 정자장, 1차 삼각형 요소,
+  등가 자화로 표현한 영구자석, `curl(ν curl A) = J + curl(ν B_r)`
+- 비선형 철심은 자기 에너지에 대한 Newton–Raphson 해법(정확한 대칭 야코비안, line search),
+  단조 PCHIP B-H 보간
+- 희소 Cholesky 분해([faer](https://github.com/sarah-quinones/faer-rs))
+- 주기/반주기 섹터 경계, 공극 회전자-고정자 슬라이딩 경계
+- 토크는 공극 띠에 대한 Arkkio 방법, 쇄교자속은 코일변의 A 평균으로 계산
+- 메셔는 반경 방향 크기 함수와 스무딩을 쓴 구속 들로네 삼각분할([spade](https://github.com/Stoeoef/spade))
+- 구동 해석: MTPA, 전압 타원 약계자 포락선, 동손 기준 효율
+
+설계 검토와 교육용 도구입니다. 중요한 결과는 측정값이나 다른 소프트웨어와 비교해 확인하세요.
+
+## 폴더 구성
+
+```
+crates/magcraft-core   형상, 메셔, FEM 솔버, 스윕, 결과 (GUI 없음)
+crates/magcraft-cli    명령줄 프로그램
+crates/magcraft-app    데스크톱 앱 (egui)
+examples/              예제 프로젝트
+packaging/             아이콘, macOS Info.plist
+```
+
+## 라이선스
+
+GPL-3.0-or-later. [LICENSE](LICENSE)를 보세요.
+앱에 [Inter](https://rsms.me/inter/) 글꼴이 포함되어 있습니다(SIL Open Font License, `assets/fonts/OFL-Inter.txt`).
