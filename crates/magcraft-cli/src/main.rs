@@ -163,7 +163,25 @@ fn run(args: &[String]) -> Result<Option<ExitCode>, String> {
                         pt.id, pt.iq, pt.t_mean, pt.t_ripple, pt.ld_mean, pt.lq_mean
                     );
                 }
+                if let Some(nl) = &v.noload {
+                    let e = nl.emf(r.pole_pairs(), 1000.0);
+                    println!(
+                        "  no load: lambda_pm {:.4} Wb, EMF {:.1} V line rms at 1000 rpm, THD {:.1} %, cogging {:.3} N m pk-pk, gap B1 {:.3} T",
+                        nl.lam_pm, e.line_rms, e.thd, e.cogging_pp, e.gap_b1
+                    );
+                }
+                let worst = v.points.iter().filter(|p| p.done && p.margin.is_finite()).min_by(|a, b| a.margin.total_cmp(&b.margin));
+                if let Some(p) = worst {
+                    println!(
+                        "  magnets: lowest margin to the knee {:.0} kA/m at Id {:.1} A, Iq {:.1} A{}",
+                        p.margin / 1e3,
+                        p.id,
+                        p.iq,
+                        if p.margin < 0.0 { format!(" ({:.1} % of the magnet area past the knee)", p.demag_pct) } else { String::new() }
+                    );
+                }
             }
+            println!("results in {}", out.display());
         }
         _ => unreachable!(),
     }

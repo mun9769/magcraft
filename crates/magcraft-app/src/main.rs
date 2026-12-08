@@ -28,7 +28,7 @@ fn usage() -> ! {
          \x20 --project FILE          open a project\n\
          \x20 --results FOLDER        open a saved run\n\
          \x20 --page NAME             start page (machine, stator, rotor, winding, materials, mesh, sweep, drive,\n\
-         \x20                          maps, waveforms, torque-speed, field, compare, table, welcome)\n\
+         \x20                          maps, no-load, waveforms, torque-speed, field, compare, table, welcome)\n\
          \x20 --theme clean|ocean|graphite\n\
          \x20 --size WxH              window size in points\n\
          \x20 --screenshot FILE.png   render once, save a PNG and quit",

@@ -51,6 +51,16 @@ pub struct Material {
     pub br: f64,
     /// magnet: %/K
     pub br_temp_coef: f64,
+    /// magnet: intrinsic coercivity at 20 degC [A/m]
+    pub hcj: f64,
+    /// magnet: %/K
+    pub hcj_temp_coef: f64,
+    /// kg/m^3
+    pub density: f64,
+    /// steel iron loss, W/kg = kh f B^2 + kc (f B)^2 + ke (f B)^1.5 (f Hz, B T peak)
+    pub kh: f64,
+    pub kc: f64,
+    pub ke: f64,
     /// display colour, RGB
     pub color: [u8; 3],
     pub note: String,
@@ -59,6 +69,20 @@ pub struct Material {
 impl Material {
     pub fn remanence(&self, temperature_c: f64) -> f64 {
         self.br * (1.0 + self.br_temp_coef / 100.0 * (temperature_c - 20.0))
+    }
+    pub fn coercivity(&self, temperature_c: f64) -> f64 {
+        (self.hcj * (1.0 + self.hcj_temp_coef / 100.0 * (temperature_c - 20.0))).max(0.0)
+    }
+    /// field at which the magnet starts to lose magnetisation (knee), A/m, positive number
+    pub fn knee_field(&self, temperature_c: f64) -> f64 {
+        KNEE * self.coercivity(temperature_c)
+    }
+    /// iron loss density [W/kg] for a sinusoidal flux density of peak `b` at `f` Hz
+    pub fn loss_density(&self, f: f64, b: f64) -> f64 {
+        self.kh * f * b * b + self.kc * (f * b).powi(2) + self.ke * (f * b).powf(1.5)
+    }
+    pub fn has_loss_data(&self) -> bool {
+        self.kh > 0.0 || self.kc > 0.0 || self.ke > 0.0
     }
     pub fn nonlinear(&self) -> bool {
         self.kind == MaterialKind::Steel && !self.bh.is_empty()
@@ -129,8 +153,71 @@ const COFE: &[(f64, f64)] = &[
     (200000.0, 2.57),
 ];
 
+/// The knee of a typical sintered magnet sits near 0.9 Hcj.
+pub const KNEE: f64 = 0.9;
+
 fn mk(name: &str, kind: MaterialKind, mu_r: f64, bh: &[(f64, f64)], br: f64, coef: f64, color: [u8; 3], note: &str) -> Material {
-    Material { name: name.into(), kind, mu_r, bh: bh.to_vec(), br, br_temp_coef: coef, color, note: note.into() }
+    let mut m = Material::new(name, kind);
+    m.mu_r = mu_r;
+    m.bh = bh.to_vec();
+    m.br = br;
+    m.br_temp_coef = coef;
+    m.color = color;
+    m.note = note.into();
+    m
+}
+
+fn magnet(mut m: Material, hcj_ka: f64, coef: f64, density: f64) -> Material {
+    m.hcj = hcj_ka * 1000.0;
+    m.hcj_temp_coef = coef;
+    m.density = density;
+    m
+}
+
+fn steel(mut m: Material, density: f64, kh: f64, kc: f64, ke: f64) -> Material {
+    m.density = density;
+    m.kh = kh;
+    m.kc = kc;
+    m.ke = ke;
+    m
+}
+
+impl Material {
+    /// An empty material of a kind with sensible defaults.
+    pub fn new(name: &str, kind: MaterialKind) -> Self {
+        let mut m = Material {
+            name: name.into(),
+            kind,
+            mu_r: 1.0,
+            bh: Vec::new(),
+            br: 0.0,
+            br_temp_coef: 0.0,
+            hcj: 0.0,
+            hcj_temp_coef: 0.0,
+            density: 0.0,
+            kh: 0.0,
+            kc: 0.0,
+            ke: 0.0,
+            color: Material::default_color(kind),
+            note: String::new(),
+        };
+        match kind {
+            MaterialKind::Steel => {
+                m.density = 7650.0;
+            }
+            MaterialKind::Magnet => {
+                m.mu_r = 1.05;
+                m.br = 1.2;
+                m.br_temp_coef = -0.12;
+                m.hcj = 1_600_000.0;
+                m.hcj_temp_coef = -0.55;
+                m.density = 7500.0;
+            }
+            MaterialKind::Copper => m.density = 8900.0,
+            MaterialKind::Air => {}
+        }
+        m
+    }
 }
 
 /// Built-in library (generic data written for this project, not vendor curves).
@@ -140,15 +227,15 @@ pub fn library() -> &'static [Material] {
         use MaterialKind::*;
         vec![
             mk("Air", Air, 1.0, &[], 0.0, 0.0, [228, 233, 240], "Vacuum permeability"),
-            mk("Copper", Copper, 1.0, &[], 0.0, 0.0, [217, 140, 63], "Winding conductor (non-magnetic)"),
-            mk("Steel_NO35", Steel, 1.0, NO35, 0.0, 0.0, [121, 135, 148], "Generic 0.35 mm non-oriented steel"),
-            mk("Steel_NO50", Steel, 1.0, NO50, 0.0, 0.0, [112, 128, 138], "Generic 0.50 mm non-oriented steel"),
-            mk("CoFe_49", Steel, 1.0, COFE, 0.0, 0.0, [168, 160, 154], "Generic 49% cobalt-iron"),
-            mk("Steel_linear", Steel, 2000.0, &[], 0.0, 0.0, [143, 152, 163], "Linear steel, mu_r = 2000"),
-            mk("NdFeB_42", Magnet, 1.05, &[], 1.28, -0.12, [200, 68, 60], "Sintered NdFeB, 42 MGOe class"),
-            mk("NdFeB_35", Magnet, 1.05, &[], 1.19, -0.12, [208, 97, 79], "Sintered NdFeB, 35 MGOe class"),
-            mk("NdFeB_bonded", Magnet, 1.20, &[], 0.68, -0.13, [216, 122, 111], "Bonded NdFeB"),
-            mk("Ferrite_Y30", Magnet, 1.10, &[], 0.39, -0.20, [154, 90, 176], "Hard ferrite, Y30 class"),
+            steel(mk("Copper", Copper, 1.0, &[], 0.0, 0.0, [217, 140, 63], "Winding conductor (non-magnetic)"), 8900.0, 0.0, 0.0, 0.0),
+            steel(mk("Steel_NO35", Steel, 1.0, NO35, 0.0, 0.0, [121, 135, 148], "Generic 0.35 mm non-oriented steel"), 7650.0, 0.0150, 5.0e-5, 4.6e-4),
+            steel(mk("Steel_NO50", Steel, 1.0, NO50, 0.0, 0.0, [112, 128, 138], "Generic 0.50 mm non-oriented steel"), 7700.0, 0.0220, 1.23e-4, 6.0e-4),
+            steel(mk("CoFe_49", Steel, 1.0, COFE, 0.0, 0.0, [168, 160, 154], "Generic 49% cobalt-iron, 0.2 mm"), 8120.0, 0.0250, 2.0e-5, 3.0e-4),
+            steel(mk("Steel_linear", Steel, 2000.0, &[], 0.0, 0.0, [143, 152, 163], "Linear steel, mu_r = 2000"), 7650.0, 0.0150, 5.0e-5, 4.6e-4),
+            magnet(mk("NdFeB_42", Magnet, 1.05, &[], 1.28, -0.12, [200, 68, 60], "Sintered NdFeB, 42 MGOe, SH coercivity class"), 1590.0, -0.55, 7500.0),
+            magnet(mk("NdFeB_35", Magnet, 1.05, &[], 1.19, -0.12, [208, 97, 79], "Sintered NdFeB, 35 MGOe, UH coercivity class"), 1990.0, -0.50, 7500.0),
+            magnet(mk("NdFeB_bonded", Magnet, 1.20, &[], 0.68, -0.13, [216, 122, 111], "Bonded NdFeB"), 720.0, -0.40, 6000.0),
+            magnet(mk("Ferrite_Y30", Magnet, 1.10, &[], 0.39, -0.20, [154, 90, 176], "Hard ferrite, Y30 class (coercivity falls in the cold)"), 240.0, 0.30, 4900.0),
         ]
     })
 }
@@ -292,6 +379,10 @@ mod tests {
             prev = h;
             b += 0.05;
         }
+        let m = find_material("Steel_NO35", &[]).unwrap();
+        // about 2.3 W/kg at 1.5 T, 50 Hz and 17 W/kg at 1 T, 400 Hz: a typical 0.35 mm grade
+        assert!((m.loss_density(50.0, 1.5) - 2.3).abs() < 0.3, "{}", m.loss_density(50.0, 1.5));
+        assert!((m.loss_density(400.0, 1.0) - 17.5).abs() < 2.0, "{}", m.loss_density(400.0, 1.0));
         let (b2, d) = (1.6f64 * 1.6, 1e-6);
         let fd = (r.nu(b2 + d) - r.nu(b2 - d)) / (2.0 * d);
         assert!((fd - r.dnu_db2(b2)).abs() < 1e-3 * r.dnu_db2(b2).abs() + 1e-6);

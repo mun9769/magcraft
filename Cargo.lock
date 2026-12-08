@@ -1921,7 +1921,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "magcraft-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "egui_extras",
@@ -1934,14 +1934,14 @@ dependencies = [
 
 [[package]]
 name = "magcraft-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "magcraft-core",
 ]
 
 [[package]]
 name = "magcraft-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "faer",

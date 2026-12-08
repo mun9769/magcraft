@@ -6,9 +6,9 @@ use eframe::egui::{
 };
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{Bar, BarChart, HLine, Legend, Line, LineStyle, MarkerShape, Plot, PlotImage, PlotPoint, PlotPoints, PlotTransform, Points, VLine};
-use magcraft_core::results::{grid_value, native_to_dq};
+use magcraft_core::results::native_to_dq;
 use magcraft_core::util::fmt_gp;
-use magcraft_core::{best_point, CurrentMode, DriveAnalysis, SweepResult, VariantResult};
+use magcraft_core::{best_point, CurrentMode, DriveAnalysis, PointSeries, SweepResult, VariantResult};
 
 use crate::app::{file_name_of, open_in_file_manager, App, RTab, ToastKind};
 use crate::canvas::draw_canvas;
@@ -364,7 +364,59 @@ impl App {
                     let rp = if pt.t_mean.abs() > 1e-9 { pt.t_ripple / pt.t_mean.abs() * 100.0 } else { 0.0 };
                     w::kv(ui, pal, "Ripple (pk-pk)", format!("{:.2} N\u{00b7}m  ({rp:.1} %)", pt.t_ripple));
                     w::kv(ui, pal, "\u{03bb}d, \u{03bb}q", format!("{:.4}, {:.4} Wb", pt.ld_mean, pt.lq_mean));
+                    let (ld, lq) = pt.inductance(v.lam_pm());
+                    let mh = |x: f64| if x.is_finite() { format!("{:.3}", x * 1e3) } else { "\u{2013}".into() };
+                    w::kv(ui, pal, "Ld, Lq (apparent)", format!("{}, {} mH", mh(ld), mh(lq)));
+                    if pt.has_iron_loss() {
+                        let f = self.loss_rpm / 60.0 * res.pole_pairs() as f64;
+                        let (a, b) = pt.iron_loss(f);
+                        w::kv(ui, pal, &format!("Iron loss at {:.0} rpm", self.loss_rpm), format!("{:.0} W  (stator {:.0}, rotor {:.0})", a + b, a, b));
+                    }
+                    if pt.margin.is_finite() {
+                        let txt = format!("{:.0} kA/m", pt.margin / 1e3);
+                        let rt = if pt.margin < 0.0 {
+                            RichText::new(format!("{txt}, {:.1} % of magnet area past the knee", pt.demag_pct)).color(pal.err)
+                        } else {
+                            RichText::new(txt)
+                        };
+                        w::kv(ui, pal, "Magnet margin (worst)", rt);
+                    }
                     w::kv(ui, pal, "Newton iterations (max)", format!("{}", pt.max_iterations));
+                });
+            });
+        }
+        // machine constants
+        let lam_pm = v.lam_pm();
+        if lam_pm.is_finite() {
+            let pp = res.pole_pairs();
+            let lim = res.project.drive.current_limit;
+            let best = best_point(v, lim).and_then(|k| v.points.get(k)).cloned();
+            let emf = v.noload.as_ref().map(|n| n.emf(pp, 1000.0));
+            w::card(ui, pal, |ui| {
+                w::card_header(ui, pal, Icon::Machine, "Machine constants");
+                egui::Grid::new("consts").num_columns(2).show(ui, |ui| {
+                    w::kv(ui, pal, "Magnet flux linkage", format!("{:.4} Wb", lam_pm));
+                    if let Some(e) = &emf {
+                        w::kv(ui, pal, "Back-EMF constant", format!("{:.1} V/krpm (line, rms)", e.line_rms));
+                        w::kv(ui, pal, "Cogging torque", format!("{:.3} N\u{00b7}m pk-pk", e.cogging_pp));
+                    }
+                    w::kv(ui, pal, "Phase resistance", format!("{:.4} \u{03a9} at 20 \u{00b0}C", v.resistance));
+                    if let Some(b) = &best {
+                        let (ld, lq) = b.inductance(lam_pm);
+                        if ld.is_finite() && lq.is_finite() {
+                            w::kv(ui, pal, "Ld, Lq at peak torque", format!("{:.3}, {:.3} mH", ld * 1e3, lq * 1e3));
+                            w::kv(ui, pal, "Saliency Lq / Ld", format!("{:.2}", lq / ld));
+                            let ich = lam_pm / ld;
+                            w::kv(ui, pal, "Characteristic current", format!("{:.0} A pk  (\u{03bb}pm / Ld)", ich))
+                        }
+                    }
+                    if v.knee > 0.0 {
+                        let t = res.project.machine.as_ref().map(|m| m.magnet_temperature).unwrap_or(20.0);
+                        w::kv(ui, pal, "Magnet knee field", format!("{:.0} kA/m at {:.0} \u{00b0}C", v.knee / 1e3, t));
+                    }
+                    if v.mass_stator > 0.0 {
+                        w::kv(ui, pal, "Steel mass", format!("{:.2} + {:.2} kg (stator + rotor)", v.mass_stator, v.mass_rotor));
+                    }
                 });
             });
         }
@@ -380,13 +432,17 @@ impl App {
                     ui.ctx().copy_text(res.waveforms_csv(vi));
                     self.toast("Waveforms CSV copied to the clipboard", ToastKind::Ok, 3.0);
                 }
+                if w::icon_button(ui, pal, Icon::Map, "Copy MATLAB tables").on_hover_text("Flux-map lookup tables (Psi_d, Psi_q, torque, Ld, Lq, iron loss) as a MATLAB / Octave script; also saved as lut.m").clicked() {
+                    ui.ctx().copy_text(res.lut_m(vi));
+                    self.toast("MATLAB lookup tables copied to the clipboard", ToastKind::Ok, 3.0);
+                }
                 if let Some(f) = self.result_folder.clone() {
                     if w::icon_button(ui, pal, Icon::Folder, "Show files").clicked() {
                         open_in_file_manager(&f);
                     }
                 }
             });
-            ui.label(RichText::new("Every run is saved as results.json plus CSV files in its own folder.").color(pal.muted).size(12.0));
+            ui.label(RichText::new("Every run is saved as results.json, CSV files and lut.m in its own folder.").color(pal.muted).size(12.0));
         });
     }
 
@@ -405,6 +461,7 @@ impl App {
         let multi = res.variants.len() > 1;
         let mut tabs: Vec<(Option<Icon>, &str, RTab)> = vec![
             (Some(Icon::Map), "Maps", RTab::Maps),
+            (Some(Icon::Magnet), "No-load", RTab::NoLoad),
             (Some(Icon::Wave), "Waveforms", RTab::Waveforms),
             (Some(Icon::Speed), "Torque-speed", RTab::Drive),
             (Some(Icon::Field), "Field", RTab::Field),
@@ -427,6 +484,7 @@ impl App {
         ui.add_space(10.0);
         match self.rtab {
             RTab::Maps => self.tab_maps(ui, &pal, &res, vi),
+            RTab::NoLoad => self.tab_noload(ui, &pal, &res, vi),
             RTab::Waveforms => self.tab_waves(ui, &pal, &res, vi),
             RTab::Drive => self.tab_drive(ui, &pal, &res),
             RTab::Field => self.tab_field(ui, &pal, &res),
@@ -439,30 +497,76 @@ impl App {
         let v = &res.variants[vi];
         let mode = res.mode();
         let (n1, n2) = (res.axis1.len(), res.axis2.len());
-        let names = ["Mean torque", "Torque ripple", "Flux linkage \u{03bb}d", "Flux linkage \u{03bb}q"];
-        let units = ["N\u{00b7}m", "N\u{00b7}m pk-pk", "Wb", "Wb"];
-        if self.map_q > 3 {
+        let names = [
+            "Mean torque",
+            "Torque ripple",
+            "Flux linkage \u{03bb}d",
+            "Flux linkage \u{03bb}q",
+            "Inductance Ld (apparent)",
+            "Inductance Lq (apparent)",
+            "Iron loss",
+            "Magnet margin to the knee",
+        ];
+        let units = ["N\u{00b7}m", "N\u{00b7}m pk-pk", "Wb", "Wb", "mH", "mH", "W", "kA/m"];
+        let short = ["Torque", "Ripple", "\u{03bb}d", "\u{03bb}q", "Ld", "Lq", "Iron loss", "Demag"];
+        let lam_pm = v.lam_pm();
+        let avail = [true, true, true, true, lam_pm.is_finite(), true, v.has_iron_loss(), v.has_magnet_data()];
+        let shown: Vec<usize> = (0..8).filter(|&k| avail[k]).collect();
+        if !shown.contains(&self.map_q) {
             self.map_q = 0;
         }
+        let pp = res.pole_pairs() as f64;
         ui.horizontal(|ui| {
-            let mut q = self.map_q;
-            if w::segmented(ui, pal, &[(None, "Torque"), (None, "Ripple"), (None, "\u{03bb}d"), (None, "\u{03bb}q")], &mut q) {
-                self.map_q = q;
+            let items: Vec<(Option<Icon>, &str)> = shown.iter().map(|&k| (None, short[k])).collect();
+            let mut cur = shown.iter().position(|&k| k == self.map_q).unwrap_or(0);
+            if w::segmented(ui, pal, &items, &mut cur) {
+                self.map_q = shown[cur];
                 self.map_tex = None;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new("Click the map to pick a point").color(pal.muted).size(12.5));
+                if self.map_q == 6 {
+                    ui.label(RichText::new(format!("rpm  ({:.0} Hz electrical)", self.loss_rpm / 60.0 * pp)).color(pal.muted).size(12.5));
+                    if ui.add(egui::DragValue::new(&mut self.loss_rpm).range(10.0..=200000.0).speed(20.0).max_decimals(0)).changed() {
+                        self.map_tex = None;
+                    }
+                    ui.label(RichText::new("Speed").color(pal.muted).size(12.5));
+                } else {
+                    ui.label(RichText::new("Click the map to pick a point").color(pal.muted).size(12.5));
+                }
             });
         });
         ui.add_space(8.0);
         let q = self.map_q;
-        let grid = Grid2 { xs: &res.axis1, ys: &res.axis2, v: (0..n1).flat_map(|i| (0..n2).map(move |j| (i, j))).map(|(i, j)| grid_value(v, i, j, n2, q)).collect() };
+        let fe = self.loss_rpm / 60.0 * pp;
+        let value = |p: &PointSeries| -> f64 {
+            match q {
+                0 => p.t_mean,
+                1 => p.t_ripple,
+                2 => p.ld_mean,
+                3 => p.lq_mean,
+                4 => p.inductance(lam_pm).0 * 1e3,
+                5 => p.inductance(lam_pm).1 * 1e3,
+                6 => {
+                    let (a, b) = p.iron_loss(fe);
+                    a + b
+                }
+                _ => p.margin / 1e3,
+            }
+        };
+        let grid = Grid2 {
+            xs: &res.axis1,
+            ys: &res.axis2,
+            v: (0..n1)
+                .flat_map(|i| (0..n2).map(move |j| i * n2 + j))
+                .map(|k| v.points.get(k).filter(|p| p.done).map(&value).unwrap_or(f64::NAN))
+                .collect(),
+        };
         let Some((lo, hi)) = grid.range() else {
             w::empty_state(ui, pal, Icon::Clock, "Waiting for the first points", "The map fills in while the sweep runs.");
             return;
         };
-        let cmap: fn(f32) -> Color32 = if q == 1 { plasma } else { viridis };
-        let key = format!("{}-{vi}-{q}-{}", ptr_key(res), self.theme.key());
+        let cmap: fn(f32) -> Color32 = if q == 1 || q == 6 { plasma } else { viridis };
+        let key = format!("{}-{vi}-{q}-{}-{}", ptr_key(res), self.theme.key(), if q == 6 { self.loss_rpm } else { 0.0 });
         if self.map_tex.as_ref().map(|t| &t.0) != Some(&key) {
             let t = grid_texture(ui.ctx(), "map", &grid, lo, hi, cmap);
             self.map_tex = Some((key, t));
@@ -552,10 +656,134 @@ impl App {
                 });
             let fmt = |x: f64| fmt_gp(x, 4);
             paint_contours(ui, resp.response.rect, &resp.transform, &grid, &levels, Color32::from_white_alpha(150), true, &fmt);
+            if q == 7 && lo < 0.0 && hi > 0.0 {
+                let knee = |_: f64| "knee".to_string();
+                paint_contours(ui, resp.response.rect, &resp.transform, &grid, &[0.0], pal.red, true, &knee);
+            }
             if let Some(k) = resp.inner {
                 self.sel_point = Some(k);
                 self.field = None;
             }
+        });
+    }
+
+    fn tab_noload(&mut self, ui: &mut Ui, pal: &Palette, res: &Arc<SweepResult>, vi: usize) {
+        let v = &res.variants[vi];
+        let Some(nl) = v.noload.clone() else {
+            w::empty_state(
+                ui,
+                pal,
+                Icon::Magnet,
+                if self.runner.running() { "Waiting for the no-load run" } else { "No no-load data in this run" },
+                "The open-circuit run (cogging torque, back-EMF and air-gap field) is part of every sweep from MagCraft 0.2. Run the sweep again to get it.",
+            );
+            return;
+        };
+        let pp = res.pole_pairs();
+        let e = nl.emf(pp, self.emf_rpm);
+        let best_t = best_point(v, res.project.drive.current_limit).and_then(|k| v.points.get(k)).map(|p| p.t_mean).unwrap_or(f64::NAN);
+        let cog_tag = if best_t.is_finite() && best_t > 0.0 {
+            format!("{:.3} N\u{00b7}m pk-pk, {:.1} % of peak torque", e.cogging_pp, 100.0 * e.cogging_pp / best_t)
+        } else {
+            format!("{:.3} N\u{00b7}m pk-pk", e.cogging_pp)
+        };
+        let tiles = [
+            (Icon::Magnet, pal.accent, format!("{:.4} Wb", nl.lam_pm), "Magnet flux linkage \u{03bb}pm".to_string()),
+            (Icon::Wave, pal.orange, format!("{:.1} V", e.line_rms), format!("Back-EMF at {:.0} rpm (line, rms)", self.emf_rpm)),
+            (Icon::Results, pal.violet, format!("{:.1} %", e.thd), "EMF distortion THD (phase)".to_string()),
+            (Icon::Rotor, pal.blue, format!("{:.3} N\u{00b7}m", e.cogging_pp), "Cogging torque (pk-pk)".to_string()),
+        ];
+        let n = tiles.len() as f32;
+        let wd = ((ui.available_width() - 12.0 * (n - 1.0)) / n).floor();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            for (ic, c, val, l) in &tiles {
+                w::stat_tile(ui, pal, *ic, *c, val, l, wd);
+            }
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Speed for the EMF").color(pal.muted).size(12.5));
+            ui.add(egui::DragValue::new(&mut self.emf_rpm).range(10.0..=200000.0).speed(20.0).max_decimals(0).suffix(" rpm"));
+            ui.add_space(12.0);
+            ui.label(RichText::new(format!("Fundamental {:.1} V pk per 1000 rpm (phase)", e.ke_peak_per_krpm)).color(pal.muted).size(12.5));
+            if nl.core.iter().any(|c| *c != 0.0) {
+                let f = self.emf_rpm / 60.0 * pp as f64;
+                let (a, b) = magcraft_core::results::iron_loss_at(&nl.core, f);
+                ui.add_space(12.0);
+                ui.label(RichText::new(format!("No-load iron loss {:.1} W (stator {:.1}, rotor {:.2})", a + b, a, b)).color(pal.muted).size(12.5));
+            }
+        });
+        ui.add_space(8.0);
+        let half_w = (ui.available_width() - 12.0) / 2.0;
+        let h = ((ui.available_height() - 12.0) / 2.0).max(200.0);
+        let pts = |xs: &[f64], ys: &[f64]| -> Vec<[f64; 2]> { xs.iter().zip(ys).map(|(x, y)| [*x, *y]).collect() };
+        let grid_c = with_alpha(pal.muted, 0.32);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.vertical(|ui| {
+                ui.set_width(half_w);
+                w::card(ui, pal, |ui| {
+                    w::card_header_with(ui, pal, Icon::Wave, "Back-EMF", |ui| {
+                        ui.label(RichText::new(format!("{:.0} rpm", self.emf_rpm)).color(pal.muted).size(12.5));
+                    });
+                    Plot::new("emf").grid_color(grid_c).height(h - 62.0).x_axis_label("Rotor position (deg elec)").y_axis_label("V").legend(Legend::default().position(egui_plot::Corner::RightTop)).show(ui, |pu| {
+                        for (k, n) in ["a", "b", "c"].iter().enumerate() {
+                            pu.line(Line::new(format!("e{n}"), PlotPoints::new(pts(&e.phi, &e.e_abc[k]))).color(pal.phase_line[k]).width(2.0));
+                        }
+                    });
+                });
+            });
+            ui.vertical(|ui| {
+                ui.set_width(half_w);
+                w::card(ui, pal, |ui| {
+                    w::card_header_with(ui, pal, Icon::Results, "EMF harmonics", |ui| {
+                        ui.label(RichText::new("% of the fundamental").color(pal.muted).size(12.5));
+                    });
+                    let e1 = e.harmonics.get(1).copied().unwrap_or(0.0).max(1e-12);
+                    let bars: Vec<Bar> = (2..e.harmonics.len().min(26)).map(|h| Bar::new(h as f64, 100.0 * e.harmonics[h] / e1).width(0.7).fill(with_alpha(pal.orange, 0.85))).collect();
+                    Plot::new("emf_h").grid_color(grid_c).height(h - 62.0).x_axis_label("Harmonic order").y_axis_label("%").include_y(0.0).allow_drag(false).allow_zoom(false).allow_scroll(false).show(ui, |pu| {
+                        pu.bar_chart(BarChart::new("harmonics", bars).color(pal.orange));
+                    });
+                });
+            });
+        });
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.vertical(|ui| {
+                ui.set_width(half_w);
+                w::card(ui, pal, |ui| {
+                    w::card_header_with(ui, pal, Icon::Rotor, "Cogging torque", |ui| {
+                        w::tag(ui, &cog_tag, pal.blue);
+                    });
+                    Plot::new("cog").grid_color(grid_c).height((ui.available_height() - 6.0).max(160.0)).x_axis_label("Rotor position (deg elec)").y_axis_label("N\u{00b7}m").show(ui, |pu| {
+                        pu.line(Line::new("cogging", PlotPoints::new(pts(&nl.phi, &nl.torque))).color(pal.blue).width(2.0));
+                    });
+                });
+            });
+            ui.vertical(|ui| {
+                ui.set_width(half_w);
+                w::card(ui, pal, |ui| {
+                    w::card_header_with(ui, pal, Icon::Field, "Air-gap flux density (radial)", |ui| {
+                        w::tag(ui, &format!("B1 {:.3} T, THD {:.0} %", e.gap_b1, e.gap_thd), pal.accent);
+                    });
+                    let f = magcraft_core::results::fourier(&nl.gap_b);
+                    let fund: Vec<[f64; 2]> = nl
+                        .gap_angle
+                        .iter()
+                        .enumerate()
+                        .map(|(k, a)| {
+                            let th = 2.0 * std::f64::consts::PI * k as f64 / nl.gap_b.len().max(1) as f64;
+                            [*a, f.get(1).map(|x| x.0 * (th + x.1).cos()).unwrap_or(0.0)]
+                        })
+                        .collect();
+                    Plot::new("gapb").grid_color(grid_c).height((ui.available_height() - 6.0).max(160.0)).x_axis_label("Angle along the air gap (deg elec)").y_axis_label("T").legend(Legend::default().position(egui_plot::Corner::RightTop)).show(ui, |pu| {
+                        pu.line(Line::new("Br", PlotPoints::new(pts(&nl.gap_angle, &nl.gap_b))).color(pal.accent).width(1.8));
+                        pu.line(Line::new("fundamental", PlotPoints::new(fund)).color(pal.ref_line).width(1.5).style(LineStyle::dashed_dense()));
+                    });
+                });
+            });
         });
     }
 
@@ -629,12 +857,17 @@ impl App {
             return;
         }
         let pmax = an.envelope.iter().fold(0.0f64, |m, o| m.max(o.power));
-        let vmax = an.voltage_limit;
+        let emax = an.map_eff.iter().filter(|x| x.is_finite()).fold(f64::NAN, |m, x| if m.is_nan() { *x } else { m.max(*x) });
         let tiles = [
             (Icon::Bolt, pal.orange, format!("{:.1} N\u{00b7}m", an.max_torque), "Peak torque"),
             (Icon::Speed, pal.accent, format!("{:.0} rpm", an.base_speed), "Base speed"),
             (Icon::Drive, pal.blue, format!("{:.1} kW", pmax / 1000.0), "Peak power"),
-            (Icon::Wave, pal.violet, format!("{:.0} V, {:.0} A", vmax, an.current_limit), "Phase limits (peak)"),
+            (
+                Icon::Wave,
+                pal.violet,
+                if emax.is_finite() { format!("{emax:.1} %") } else { "\u{2013}".into() },
+                if an.iron_loss { "Peak efficiency (copper + iron)" } else { "Peak efficiency (copper only)" },
+            ),
         ];
         let n = tiles.len() as f32;
         let wd = ((ui.available_width() - 12.0 * (n - 1.0)) / n).floor();
@@ -668,7 +901,7 @@ impl App {
                     let range = if ns >= 2 && nt >= 2 && grid.v.len() == ns * nt { grid.range() } else { None };
                     // efficiency maps read best with the low end clipped
                     let range = range.map(|(lo, hi)| (if hi > 85.0 { lo.max(80.0) } else { lo }, hi));
-                    w::card_header(ui, pal, Icon::Map, "Efficiency (copper loss only)");
+                    w::card_header(ui, pal, Icon::Map, if an.iron_loss { "Efficiency (copper and iron loss)" } else { "Efficiency (copper loss only)" });
                     if let Some((lo, hi)) = range {
                         colorbar(ui, pal, lo, hi, "%", viridis);
                     }
@@ -741,8 +974,12 @@ impl App {
             }
             ui.label(RichText::new(format!("{:.1}\u{00b0} elec", res.positions[k])).font(bold(13.0)));
             ui.add_space(10.0);
+            let mut cm = if !self.field_canvas.show_field { 2 } else if self.field_canvas.demag { 1 } else { 0 };
+            if w::segmented(ui, pal, &[(None, "|B|"), (None, "Magnets"), (None, "Materials")], &mut cm) {
+                self.field_canvas.show_field = cm < 2;
+                self.field_canvas.demag = cm == 1;
+            }
             w::toggle(ui, pal, &mut self.field_canvas.flux_lines, "Flux lines");
-            w::toggle(ui, pal, &mut self.field_canvas.show_field, "|B| colours");
             w::toggle(ui, pal, &mut self.field_canvas.full_machine, "Full");
             if self.field_busy() {
                 ui.add(egui::Spinner::new().size(16.0).color(pal.accent));
@@ -758,14 +995,19 @@ impl App {
                 w::empty_state(ui, pal, Icon::Warn, "Field solution failed", &e);
                 return;
             }
-            let (t, phi, bmax) = (f.torque, f.phi, f.bmax);
+            let (t, phi, bmax, mm) = (f.torque, f.phi, f.bmax, f.margin_min);
             let rect = draw_canvas(ui, pal, &mut f.draw, &opts, &mut view, size);
             let p = ui.painter_at(rect);
             let mut y = rect.top() + 12.0;
+            let third = if opts.show_field && opts.demag && mm.is_finite() {
+                format!("Lowest magnet margin {:.0} kA/m{}", mm, if mm < 0.0 { "  (past the knee)" } else { "" })
+            } else {
+                format!("Peak |B| {:.2} T", bmax)
+            };
             for (k, s) in [
                 format!("Position {:.1}\u{00b0} elec", phi),
                 format!("Torque {:.2} N\u{00b7}m (full machine)", t),
-                format!("Peak |B| {:.2} T", bmax),
+                third,
             ]
             .iter()
             .enumerate()
@@ -784,7 +1026,8 @@ impl App {
 
     fn tab_compare(&mut self, ui: &mut Ui, pal: &Palette, res: &Arc<SweepResult>) {
         let lim = res.project.drive.current_limit;
-        let rows: Vec<(String, f64, f64, f64, String)> = res
+        let pp = res.pole_pairs();
+        let rows: Vec<(String, f64, f64, f64, String, [f64; 3])> = res
             .variants
             .iter()
             .map(|v: &VariantResult| {
@@ -792,7 +1035,18 @@ impl App {
                 let t = b.map(|p| p.t_mean).unwrap_or(f64::NAN);
                 let r = b.map(|p| p.t_ripple).unwrap_or(f64::NAN);
                 let rp = b.map(|p| if p.t_mean.abs() > 1e-9 { p.t_ripple / p.t_mean.abs() * 100.0 } else { 0.0 }).unwrap_or(f64::NAN);
-                (v.label.clone(), t, r, rp, v.error.clone())
+                let e = v.noload.as_ref().map(|n| n.emf(pp, 1000.0));
+                let margin = v
+                    .points
+                    .iter()
+                    .filter(|p| p.done && p.current() <= lim * 1.0001 && p.margin.is_finite())
+                    .fold(f64::NAN, |m, p| if m.is_nan() { p.margin } else { m.min(p.margin) });
+                let extra = [
+                    e.as_ref().map(|e| e.cogging_pp).unwrap_or(f64::NAN),
+                    e.as_ref().map(|e| e.line_rms).unwrap_or(f64::NAN),
+                    margin / 1e3,
+                ];
+                (v.label.clone(), t, r, rp, v.error.clone(), extra)
             })
             .collect();
         let half_w = (ui.available_width() - 12.0) / 2.0;
@@ -836,8 +1090,16 @@ impl App {
         ui.add_space(12.0);
         w::card(ui, pal, |ui| {
             w::card_header(ui, pal, Icon::Table, "Designs");
-            egui::Grid::new("cmp_tab").num_columns(4).striped(true).spacing([24.0, 6.0]).show(ui, |ui| {
-                for hdr in ["Design", "Peak torque (N\u{00b7}m)", "Ripple (N\u{00b7}m)", "Ripple (%)"] {
+            egui::Grid::new("cmp_tab").num_columns(7).striped(true).spacing([20.0, 6.0]).show(ui, |ui| {
+                for hdr in [
+                    "Design",
+                    "Peak torque (N\u{00b7}m)",
+                    "Ripple (N\u{00b7}m)",
+                    "Ripple (%)",
+                    "Cogging (N\u{00b7}m)",
+                    "EMF (V/krpm)",
+                    "Margin (kA/m)",
+                ] {
                     ui.label(RichText::new(hdr).font(bold(13.0)));
                 }
                 ui.end_row();
@@ -853,6 +1115,15 @@ impl App {
                         ui.label(format!("{:.2}", r.1));
                         ui.label(format!("{:.2}", r.2));
                         ui.label(format!("{:.1}", r.3));
+                        let opt = |x: f64, d: usize| if x.is_finite() { format!("{x:.d$}") } else { "\u{2013}".into() };
+                        ui.label(opt(r.5[0], 3));
+                        ui.label(opt(r.5[1], 1));
+                        let m = r.5[2];
+                        if m.is_finite() && m < 0.0 {
+                            ui.label(RichText::new(format!("{m:.0} (past knee)")).color(pal.err));
+                        } else {
+                            ui.label(opt(m, 0));
+                        }
                     } else {
                         let why = if r.4.is_empty() { "not solved".to_string() } else { r.4.clone() };
                         ui.label(RichText::new("\u{2013}").color(pal.muted));
@@ -863,6 +1134,12 @@ impl App {
                     ui.end_row();
                 }
             });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("EMF: line voltage, rms, per 1000 rpm at no load.  Margin: lowest magnet field above the knee (0.9 Hcj) within the current limit.")
+                    .color(pal.muted)
+                    .size(12.0),
+            );
         });
     }
 
@@ -871,6 +1148,7 @@ impl App {
         let polar = res.mode() == CurrentMode::Polar;
         let n2 = res.axis2.len().max(1);
         let tmax = v.points.iter().filter(|p| p.done).fold(0.0f64, |m, p| m.max(p.t_mean.abs()));
+        let lam_pm = v.lam_pm();
         let mut pick = None;
         w::card(ui, pal, |ui| {
             w::card_header_with(ui, pal, Icon::Table, "Operating points", |ui| {
@@ -882,16 +1160,16 @@ impl App {
                 .sense(Sense::click())
                 .cell_layout(Layout::right_to_left(Align::Center))
                 .column(Column::exact(44.0));
-            let ncols = if polar { 11 } else { 9 };
+            let ncols = if polar { 13 } else { 11 };
             for _ in 1..ncols {
-                tb = tb.column(Column::remainder().at_least(70.0));
+                tb = tb.column(Column::remainder().at_least(58.0));
             }
             tb.header(26.0, |mut h| {
                 let mut cols: Vec<&str> = vec!["#"];
                 if polar {
                     cols.extend(["I (A)", "\u{03b3} (\u{00b0})"]);
                 }
-                cols.extend(["Id (A)", "Iq (A)", "Torque (N\u{00b7}m)", "Ripple (N\u{00b7}m)", "Ripple (%)", "\u{03bb}d (Wb)", "\u{03bb}q (Wb)", "Iter."]);
+                cols.extend(["Id (A)", "Iq (A)", "Torque (N\u{00b7}m)", "Ripple (N\u{00b7}m)", "Ripple (%)", "\u{03bb}d (Wb)", "\u{03bb}q (Wb)", "Ld (mH)", "Lq (mH)", "Iter."]);
                 for c in cols {
                     h.col(|ui| {
                         ui.label(RichText::new(c).font(bold(12.5)));
@@ -921,9 +1199,13 @@ impl App {
                         row.col(|ui| txt(ui, rp.clone()));
                         row.col(|ui| txt(ui, format!("{:.5}", p.ld_mean)));
                         row.col(|ui| txt(ui, format!("{:.5}", p.lq_mean)));
+                        let (ld, lq) = p.inductance(lam_pm);
+                        let opt = |x: f64| if x.is_finite() { format!("{:.3}", x * 1e3) } else { "\u{2013}".into() };
+                        row.col(|ui| txt(ui, opt(ld)));
+                        row.col(|ui| txt(ui, opt(lq)));
                         row.col(|ui| txt(ui, format!("{}", p.max_iterations)));
                     } else {
-                        for _ in 0..6 {
+                        for _ in 0..8 {
                             row.col(|ui| {
                                 ui.label(RichText::new("\u{2013}").color(pal.muted));
                             });

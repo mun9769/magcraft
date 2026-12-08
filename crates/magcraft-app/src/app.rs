@@ -40,6 +40,7 @@ pub enum Page {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RTab {
     Maps,
+    NoLoad,
     Waveforms,
     Drive,
     Field,
@@ -92,6 +93,8 @@ pub struct FieldResult {
     pub torque: f64,
     pub phi: f64,
     pub bmax: f64,
+    /// lowest magnet margin (H + knee field) at this position, kA/m
+    pub margin_min: f64,
     pub error: String,
 }
 
@@ -153,6 +156,10 @@ pub struct App {
     pub variant: usize,
     pub sel_point: Option<usize>,
     pub map_q: usize,
+    /// rpm for the iron loss figures
+    pub loss_rpm: f64,
+    /// rpm for the back-EMF figures
+    pub emf_rpm: f64,
     pub drive: Option<DriveAnalysis>,
     pub drive_variant: usize,
     live_refresh: f64,
@@ -239,6 +246,8 @@ impl App {
             variant: 0,
             sel_point: None,
             map_q: 0,
+            loss_rpm: 3000.0,
+            emf_rpm: 1000.0,
             drive: None,
             drive_variant: usize::MAX,
             live_refresh: 0.0,
@@ -739,6 +748,19 @@ impl App {
 
     // ------------------------------------------------------------ screenshots / pages by name
     fn apply_page_name(&mut self, p: &str) {
+        // "maps:ld", "field:magnets" pick a map quantity or field colouring too
+        let (p, sub) = p.split_once(':').unwrap_or((p, ""));
+        if let Some(k) = ["torque", "ripple", "ld-flux", "lq-flux", "ld", "lq", "iron", "demag"].iter().position(|x| *x == sub) {
+            self.map_q = k;
+        }
+        match sub {
+            "magnets" => {
+                self.field_canvas.show_field = true;
+                self.field_canvas.demag = true;
+            }
+            "materials" => self.field_canvas.show_field = false,
+            _ => {}
+        }
         self.page = match p {
             "welcome" => Page::Welcome,
             "machine" => Page::Machine,
@@ -752,6 +774,7 @@ impl App {
             _ => {
                 self.rtab = match p {
                     "waveforms" => RTab::Waveforms,
+                    "no-load" => RTab::NoLoad,
                     "torque-speed" => RTab::Drive,
                     "field" => RTab::Field,
                     "compare" => RTab::Compare,
@@ -1543,7 +1566,7 @@ fn menu_item(ui: &mut Ui, pal: &Palette, ic: Icon, label: &str, shortcut: &str) 
 }
 
 fn solve_field(res: &SweepResult, req: FieldRequest, eng: &Mutex<FieldEngine>) -> FieldResult {
-    let mut out = FieldResult { req, draw: DrawMesh::default(), torque: 0.0, phi: 0.0, bmax: 0.0, error: String::new() };
+    let mut out = FieldResult { req, draw: DrawMesh::default(), torque: 0.0, phi: 0.0, bmax: 0.0, margin_min: f64::NAN, error: String::new() };
     let mut run = || -> magcraft_core::Result<()> {
         let v = res.variants.get(req.variant).ok_or_else(|| magcraft_core::Error("no such design".into()))?;
         let pt = v.points.get(req.point).ok_or_else(|| magcraft_core::Error("no such point".into()))?;
@@ -1568,6 +1591,9 @@ fn solve_field(res: &SweepResult, req: FieldRequest, eng: &Mutex<FieldEngine>) -
         out.draw.elem_value = b.iter().map(|v| v[0].hypot(v[1])).collect();
         out.bmax = out.draw.elem_value.iter().fold(0.0f32, |a, b| a.max(*b)) as f64;
         out.draw.node_pot = ws.a.iter().map(|x| *x as f32).collect();
+        out.draw.elem_demag = m.magnet_margin(&ws.a);
+        out.draw.demag_max = (m.knee_field() / 1000.0) as f32;
+        out.margin_min = out.draw.elem_demag.iter().filter(|x| x.is_finite()).fold(f64::INFINITY, |a, b| a.min(*b as f64));
         Ok(())
     };
     if let Err(e) = run() {

@@ -24,7 +24,8 @@
 
 치수 몇 개만 넣으면 MagCraft가 모터 단면을 그리고, 메시를 만들고,
 dq 전류 격자 × 회전자 위치마다 비선형 정자장 해석을 수행합니다.
-결과로 토크·쇄교자속 맵, 토크 리플, 파형, MTPA, 토크-속도 곡선, 효율 맵, 자장 애니메이션을 얻습니다.
+결과로 토크·쇄교자속 맵, 토크 리플, 파형, MTPA, 토크-속도 곡선, 동손과 철손을 반영한 효율 맵을 얻습니다.
+역기전력, 코깅 토크, Ld/Lq 맵, 자석 감자 검토, 자장 애니메이션도 함께 나옵니다.
 모든 계산은 내 컴퓨터에서, 약 13 MB짜리 프로그램 하나로 끝납니다.
 
 ---
@@ -91,7 +92,7 @@ cargo run --release -p magcraft-cli      # 명령줄
 
 1. MagCraft를 실행하고 시작 화면에서 **Example: V-shape IPM**을 누릅니다.
 2. **Run sweep**(또는 **F5**)을 누릅니다. 전류 81점 × 회전자 위치 31개가 몇 초 안에 풀립니다.
-3. **Results**에서 **Maps**, **Waveforms**, **Torque-speed**, **Field** 탭을 차례로 봅니다.
+3. **Results**에서 **Maps**, **No-load**, **Waveforms**, **Torque-speed**, **Field** 탭을 차례로 봅니다.
 4. **Rotor**에서 자석 폭 같은 치수를 바꾸고 다시 돌려 보세요. 모든 실행 결과가 남아 있어서 서로 바꿔 가며 볼 수 있습니다.
 
 ---
@@ -120,7 +121,7 @@ cargo run --release -p magcraft-cli      # 명령줄
 ### 재료
 
 무방향성 전기강판, CoFe, NdFeB 등급별, 본드 NdFeB, 페라이트, 구리, 공기를 기본 제공합니다.
-강판은 B-H 점을 텍스트로 편집해서, 자석은 Br·μr·온도계수를 넣어서 직접 추가할 수 있습니다.
+강판은 B-H 점(텍스트로 편집), 밀도, 철손 계수를 넣어서, 자석은 Br·μr·Hcj와 각각의 온도계수를 넣어서 직접 추가할 수 있습니다.
 B-H 곡선은 로그 축으로 그려집니다.
 
 ![Materials 화면](docs/img/materials.png)
@@ -136,6 +137,7 @@ B-H 곡선은 로그 축으로 그려집니다.
 
 - **Id / Iq** 또는 **전류 / 위상각** 전류 격자
 - 전기각 한 주기 동안의 회전자 위치
+- **철손**(기본으로 켜짐): 각 전류점을 전기각 한 주기 전체에 대해서도 풉니다.
 - 선택 사항인 **설계 변수**: 자석 폭, V 각도, 공극 등 아무 치수나 여러 값으로 바꿔 가며 스윕 전체를 반복합니다.
 - 작업 스레드 수 지정, 기본값은 **낮은 프로세스 우선순위**(긴 스윕 중에도 컴퓨터를 계속 쓸 수 있음)
 
@@ -145,12 +147,21 @@ B-H 곡선은 로그 축으로 그려집니다.
 
 | | |
 |---|---|
-| **Maps**: dq 평면의 토크·리플·λd·λq 맵. 등고선, MTPA 선, 전류 제한 원이 함께 표시되고 클릭으로 점을 고릅니다. | ![Maps](docs/img/maps.png) |
+| **Maps**: dq 평면의 토크·리플·λd·λq·겉보기 Ld/Lq·철손(속도 지정)·자석 여유 맵. 등고선, MTPA 선, 전류 제한 원이 함께 표시되고 클릭으로 점을 고릅니다. | ![Maps](docs/img/maps.png) |
+| **No-load**: 자석 쇄교자속, 역기전력 파형과 고조파(THD), 코깅 토크, 공극 자속밀도 분포 | ![No-load](docs/img/no-load.png) |
 | **Waveforms**: 회전자 위치에 따른 토크(평균·리플), abc 또는 dq 쇄교자속 | ![Waveforms](docs/img/waveforms.png) |
-| **Torque-speed**: 기저 속도까지 MTPA, 그 위로는 전압 타원 안에서 약계자 운전. 출력 곡선과 효율 맵(동손 기준)을 함께 보여 줍니다. | ![Torque-speed](docs/img/torque-speed.png) |
-| **Field**: 전체 모터의 \|B\| 색상과 자속선, 회전자 위치에 따른 애니메이션 | ![Field](docs/img/field.png) |
-| **Compare**: 설계안별 비교(전류 제한 내 최대 토크, 리플) | ![Compare](docs/img/compare.png) |
-| **Table**: 풀린 모든 운전점, 클릭 한 번으로 CSV 복사 | ![Table](docs/img/table.png) |
+| **Torque-speed**: 기저 속도까지 MTPA, 그 위로는 전압 타원 안에서 약계자 운전. 출력 곡선과 효율 맵(동손 + 철손)을 함께 보여 줍니다. | ![Torque-speed](docs/img/torque-speed.png) |
+| **Field**: 전체 모터의 \|B\| 색상과 자속선, 회전자 위치에 따른 애니메이션. **Magnets**를 고르면 자석 요소마다 knee까지의 여유를 색으로 보여 주고, 빨간색은 감자 위험입니다. | ![Field](docs/img/field.png) |
+| **Compare**: 설계안별 비교(전류 제한 내 최대 토크, 리플, 코깅, 역기전력, 자석 여유) | ![Compare](docs/img/compare.png) |
+| **Table**: 풀린 모든 운전점과 Ld·Lq, 클릭 한 번으로 CSV 복사 | ![Table](docs/img/table.png) |
+
+**Machine constants** 패널에는 λpm, 역기전력 상수, 코깅, 상저항, Ld/Lq, 돌극비, 특성 전류, knee 자계,
+철심 질량이 나옵니다. **Copy MATLAB tables**는 자속 맵 룩업 테이블(Ψd, Ψq, 토크, Ld, Lq, 철손 계수)을
+MATLAB / Octave 스크립트로 복사해 줘서 구동·시스템 모델에 바로 쓸 수 있습니다.
+
+| Ld 맵 | 최대 토크점의 자석 여유 |
+|---|---|
+| ![Ld 맵](docs/img/maps-ld.png) | ![감자 검토](docs/img/demag.png) |
 
 ### 구동 조건
 
@@ -186,7 +197,8 @@ magcraft-cli drive   motor_results/20261209_101500 # 끝난 실행의 토크-속
 
 - **프로젝트**는 사람이 읽을 수 있는 JSON 파일 하나(`*.magcraft.json`)입니다. 형상, 재료, 스윕, 구동 조건이 모두 들어 있습니다.
 - **실행 결과**는 프로젝트 옆 폴더(`<프로젝트>_results/<YYYYMMDD_HHMMSS>/`)에
-  `results.json`, `summary.csv`, `waveforms.csv`, `log.txt`로 저장됩니다. CSV는 Excel, MATLAB, Python에서 바로 열립니다.
+  `results.json`, `summary.csv`, `waveforms.csv`, `lut.m`, `log.txt`로 저장됩니다. CSV는 Excel, MATLAB, Python에서 바로 열립니다.
+  `lut.m`은 룩업 테이블을 담은 MATLAB / Octave 스크립트입니다.
 
 ## 해석 방법
 
@@ -200,7 +212,14 @@ magcraft-cli drive   motor_results/20261209_101500 # 끝난 실행의 토크-속
 - 주기/반주기 섹터 경계, 공극 회전자-고정자 슬라이딩 경계
 - 토크는 공극 띠에 대한 Arkkio 방법, 쇄교자속은 코일변의 A 평균으로 계산
 - 메셔는 반경 방향 크기 함수와 스무딩을 쓴 구속 들로네 삼각분할([spade](https://github.com/Stoeoef/spade))
-- 구동 해석: MTPA, 전압 타원 약계자 포락선, 동손 기준 효율
+- 무부하: 전기각 한 주기 동안 전류 0으로 해석. 역기전력은 쇄교자속의 푸리에 급수로 미분하고,
+  코깅 토크와 공극 반경 방향 자속밀도를 함께 계산
+- 철손: Bertotti 분리식 `p = kh f B² + kc (f B)² + ke (f B)^1.5` (W/kg)을 철심 요소마다 두 자속밀도 성분의
+  모든 고조파에 적용한 뒤 임의의 속도로 환산
+- 감자: 자화 방향 자계를 0.9 Hcj(T)의 knee와 비교
+- 겉보기 인덕턴스 `Ld = (λd − λpm) / id`, `Lq = λq / iq`
+- 구동 해석: MTPA, 전압 타원 약계자 포락선, 동손 + 철손 기준 효율
+  (자석 와전류손, AC 동손, 기계손은 포함하지 않음)
 
 설계 검토와 교육용 도구입니다. 중요한 결과는 측정값이나 다른 소프트웨어와 비교해 확인하세요.
 

@@ -23,6 +23,8 @@ pub struct CanvasOptions {
     pub full_machine: bool,
     pub show_mesh: bool,
     pub show_field: bool,
+    /// with show_field: colour the magnets by their demagnetisation margin instead of |B|
+    pub demag: bool,
     pub flux_lines: bool,
     pub dim_copies: bool,
     pub field_max: f32,
@@ -34,6 +36,7 @@ impl Default for CanvasOptions {
             full_machine: true,
             show_mesh: false,
             show_field: false,
+            demag: false,
             flux_lines: false,
             dim_copies: true,
             field_max: 2.2,
@@ -53,6 +56,10 @@ pub struct DrawMesh {
     pub outline: Vec<[u32; 2]>,
     pub edges: Vec<[u32; 2]>,
     pub elem_value: Vec<f32>,
+    /// magnets: (H + knee field) in kA/m, NaN elsewhere
+    pub elem_demag: Vec<f32>,
+    /// knee field, kA/m (colour scale of the margin)
+    pub demag_max: f32,
     pub node_pot: Vec<f32>,
     pub sectors: i32,
     pub sector_angle: f32,
@@ -204,6 +211,24 @@ impl DrawMesh {
     }
 }
 
+/// Magnet margin colour: t = (H + knee) / knee; below zero = past the knee (red).
+pub fn demag_color(t: f32) -> Color32 {
+    if t < 0.0 {
+        return Color32::from_rgb(200, 30, 45);
+    }
+    let stops: [(f32, [f32; 3]); 4] = [(0.0, [234.0, 88.0, 12.0]), (0.25, [245.0, 180.0, 30.0]), (0.6, [60.0, 170.0, 90.0]), (1.0, [20.0, 110.0, 150.0])];
+    let t = t.min(1.0);
+    for w in stops.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if t <= b.0 {
+            let f = (t - a.0) / (b.0 - a.0);
+            let c = |i: usize| (a.1[i] + (b.1[i] - a.1[i]) * f) as u8;
+            return Color32::from_rgb(c(0), c(1), c(2));
+        }
+    }
+    Color32::from_rgb(20, 110, 150)
+}
+
 fn push_line(m: &mut Mesh, a: Pos2, b: Pos2, w: f32, col: Color32) {
     let d = b - a;
     let len = d.length();
@@ -275,7 +300,8 @@ pub fn draw_canvas(ui: &mut Ui, pal: &Palette, m: &mut DrawMesh, o: &CanvasOptio
         let y = s * q[0] + c * q[1];
         Pos2::new(c0.x + view.pan.x + (x - mx) * sc, c0.y + view.pan.y - (y - my) * sc)
     };
-    let field = o.show_field && m.elem_value.len() == m.tris.len();
+    let demag = o.show_field && o.demag && m.elem_demag.len() == m.tris.len();
+    let field = o.show_field && !demag && m.elem_value.len() == m.tris.len();
     let fmax = o.field_max.max(1e-3);
     let mut scr = vec![Pos2::ZERO; m.nodes.len()];
     let contour: Vec<[f32; 2]> = if o.flux_lines { m.contours(o.line_count).to_vec() } else { Vec::new() };
@@ -302,6 +328,15 @@ pub fn draw_canvas(ui: &mut Ui, pal: &Palette, m: &mut DrawMesh, o: &CanvasOptio
             }
             let mut col = if field {
                 field_color(m.elem_value[t] / fmax)
+            } else if demag {
+                let v = m.elem_demag[t];
+                if v.is_finite() {
+                    demag_color(v / m.demag_max.max(1e-3))
+                } else {
+                    let c = if odd { m.color_odd[t] } else { m.color_even[t] };
+                    let c = if c == Color32::TRANSPARENT { pal.canvas_air } else { c };
+                    mix(c, pal.canvas_bg, 0.55)
+                }
             } else if odd {
                 m.color_odd[t]
             } else {
@@ -372,6 +407,31 @@ pub fn draw_canvas(ui: &mut Ui, pal: &Palette, m: &mut DrawMesh, o: &CanvasOptio
             );
         }
         painter.text(Pos2::new(b0.x - 2.0, b0.y + h + 14.0), Align2::LEFT_CENTER, "|B| (T)", regular(11.5), pal.overlay_text);
+    }
+    if demag {
+        let h = (size.y * 0.5).min(220.0);
+        let w = 14.0;
+        let b0 = Pos2::new(rect.right() - 92.0, rect.top() + 18.0);
+        let card = Rect::from_min_size(b0 - Vec2::new(12.0, 10.0), Vec2::new(88.0, h + 60.0));
+        painter.rect_filled(card, CornerRadius::same(6), with_alpha(pal.card, 0.92));
+        // scale from -0.25 knee (red) to one knee field of margin
+        let lo = -0.25f32;
+        let steps = 48;
+        let mut bar = Mesh::default();
+        for i in 0..steps {
+            let y0 = b0.y + h - h * i as f32 / steps as f32;
+            let y1 = b0.y + h - h * (i + 1) as f32 / steps as f32;
+            let r = Rect::from_min_max(Pos2::new(b0.x, y1), Pos2::new(b0.x + w, y0));
+            bar.add_colored_rect(r, demag_color(lo + (1.0 - lo) * (i as f32 + 0.5) / steps as f32));
+        }
+        painter.add(Shape::mesh(bar));
+        painter.rect_stroke(Rect::from_min_size(b0, Vec2::new(w, h)), CornerRadius::ZERO, Stroke::new(1.0, pal.overlay_muted), StrokeKind::Outside);
+        for f in [lo, 0.0, 0.5, 1.0] {
+            let y = b0.y + h - h * (f - lo) / (1.0 - lo);
+            painter.text(Pos2::new(b0.x + w + 6.0, y), Align2::LEFT_CENTER, format!("{:.0}", f * m.demag_max), regular(11.5), pal.overlay_text);
+        }
+        painter.text(Pos2::new(b0.x - 2.0, b0.y + h + 14.0), Align2::LEFT_CENTER, "Margin", regular(11.5), pal.overlay_text);
+        painter.text(Pos2::new(b0.x - 2.0, b0.y + h + 30.0), Align2::LEFT_CENTER, "(kA/m)", regular(11.5), pal.overlay_text);
     }
     painter.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0, pal.border), StrokeKind::Inside);
     if resp.hovered() {

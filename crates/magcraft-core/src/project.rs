@@ -218,6 +218,8 @@ pub struct SweepSettings {
     pub design_values: Vec<f64>,
     pub threads: i32, // 0 = logical cores - 2
     pub priority: Priority,
+    /// also solve one full electrical period per point for iron loss
+    pub iron_loss: bool,
 }
 
 impl Default for SweepSettings {
@@ -243,6 +245,7 @@ impl Default for SweepSettings {
             design_values: Vec::new(),
             threads: 0,
             priority: Priority::Low,
+            iron_loss: true,
         }
     }
 }
@@ -731,7 +734,15 @@ fn material_json(m: &Material) -> Value {
     if m.kind == MaterialKind::Magnet {
         j.insert("br".into(), json!(m.br));
         j.insert("br_temp_coef".into(), json!(m.br_temp_coef));
+        j.insert("hcj".into(), json!(m.hcj));
+        j.insert("hcj_temp_coef".into(), json!(m.hcj_temp_coef));
     }
+    if m.kind == MaterialKind::Steel {
+        j.insert("kh".into(), json!(m.kh));
+        j.insert("kc".into(), json!(m.kc));
+        j.insert("ke".into(), json!(m.ke));
+    }
+    j.insert("density".into(), json!(m.density));
     j.insert("note".into(), json!(m.note));
     Value::Object(j)
 }
@@ -748,6 +759,7 @@ fn material_from(j: &Value) -> Material {
             }
         }
     }
+    let d = Material::new("", kind);
     Material {
         name: s("name", "Custom"),
         kind,
@@ -755,6 +767,12 @@ fn material_from(j: &Value) -> Material {
         bh,
         br: f("br", 0.0),
         br_temp_coef: f("br_temp_coef", 0.0),
+        hcj: f("hcj", d.hcj),
+        hcj_temp_coef: f("hcj_temp_coef", d.hcj_temp_coef),
+        density: f("density", d.density),
+        kh: f("kh", 0.0),
+        kc: f("kc", 0.0),
+        ke: f("ke", 0.0),
         color: Material::default_color(kind),
         note: s("note", ""),
     }
@@ -814,6 +832,7 @@ impl Project {
         s.insert("design_variable".into(), json!(self.sweep.design_variable));
         s.insert("design_values".into(), json!(self.sweep.design_values));
         s.insert("priority".into(), json!(self.sweep.priority.key()));
+        s.insert("iron_loss".into(), json!(self.sweep.iron_loss));
         r.insert("materials".into(), Value::Array(self.custom_materials.iter().map(material_json).collect()));
         r.insert("notes".into(), json!(self.notes));
         root
@@ -865,6 +884,7 @@ impl Project {
                 p.sweep.design_values = a.iter().filter_map(|v| v.as_f64()).collect();
             }
             p.sweep.priority = Priority::from_key(s.get("priority").and_then(|v| v.as_str()).unwrap_or("low"));
+            p.sweep.iron_loss = s.get("iron_loss").and_then(|v| v.as_bool()).unwrap_or(true);
         }
         if let Some(a) = j.get("materials").and_then(|v| v.as_array()) {
             p.custom_materials = a.iter().map(material_from).collect();
@@ -973,7 +993,8 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
         let spm = Project::load(&dir.join("spm_10p12s.magcraft.json")).unwrap();
         assert_eq!(spm, example_spm());
-        assert_eq!(spm.to_json(), read_text(&dir.join("spm_10p12s.magcraft.json")).unwrap());
+        let text = read_text(&dir.join("spm_10p12s.magcraft.json")).unwrap();
+        assert_eq!(spm.to_json(), text.replace("\r\n", "\n"));
         let ipm = Project::load(&dir.join("ipm_v_8p48s.magcraft.json")).unwrap();
         assert_eq!(ipm, example_ipm());
     }

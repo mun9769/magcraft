@@ -24,7 +24,8 @@
 
 You enter a motor as a handful of dimensions. MagCraft draws and meshes it and solves the
 nonlinear magnetostatic field over a grid of d-q currents and rotor positions. You get torque
-and flux maps, ripple, waveforms, MTPA, the torque-speed curve, an efficiency map and animated field plots.
+and flux maps, ripple, waveforms, MTPA, the torque-speed curve and an efficiency map with copper and iron loss.
+It also gives the back-EMF, cogging torque, Ld/Lq maps, a magnet demagnetisation check and animated field plots.
 Everything runs on your own computer in a single ~13 MB program.
 
 ---
@@ -92,7 +93,7 @@ cargo run --release -p magcraft-cli      # the command line
 
 1. Start MagCraft and click **Example: V-shape IPM** on the start page.
 2. Press **Run sweep** (or **F5**). The 81 current points × 31 rotor positions take a few seconds.
-3. Open **Results**, then look through **Maps**, **Waveforms**, **Torque-speed** and **Field**.
+3. Open **Results**, then look through **Maps**, **No-load**, **Waveforms**, **Torque-speed** and **Field**.
 4. Change a dimension, for example the magnet width under **Rotor**, and run again. Every run is
    kept, so you can switch between them.
 
@@ -124,8 +125,8 @@ and the symmetry used for the model (periodic or antiperiodic sector).
 ### Materials
 
 The built-in library holds non-oriented electrical steels, CoFe, NdFeB grades, bonded NdFeB,
-ferrite, copper and air. You can add your own steels (B-H points, edited as text) and magnets
-(Br, μr and temperature coefficient). The B-H curve is plotted on a log axis.
+ferrite, copper and air. You can add your own steels (B-H points edited as text, density and iron-loss
+coefficients) and magnets (Br, μr, Hcj and their temperature coefficients). The B-H curve is plotted on a log axis.
 
 ![Materials page](docs/img/materials.png)
 
@@ -141,6 +142,7 @@ the air-gap joint.
 
 - a current grid in **Id / Iq** or **current / angle**
 - rotor positions over one electrical period
+- **iron loss** (on by default): each current point is also solved over one full electrical period
 - optional **design variable**: repeat the whole sweep for several values of any dimension,
   for example the magnet width, V angle or air gap
 - the number of worker threads, and **low process priority** by default, so your computer stays usable
@@ -151,12 +153,22 @@ the air-gap joint.
 
 | | |
 |---|---|
-| **Maps**: torque, ripple, λd and λq over the dq plane, with contours, the MTPA line and the current limit. Click any point. | ![Maps](docs/img/maps.png) |
+| **Maps**: torque, ripple, λd, λq, apparent Ld and Lq, iron loss at any speed and the magnet margin over the dq plane, with contours, the MTPA line and the current limit. Click any point. | ![Maps](docs/img/maps.png) |
+| **No-load**: magnet flux linkage, back-EMF waveforms and harmonics (THD), cogging torque and the air-gap flux density. | ![No-load](docs/img/no-load.png) |
 | **Waveforms**: torque against rotor position, with mean and ripple; flux linkage in abc or dq. | ![Waveforms](docs/img/waveforms.png) |
-| **Torque-speed**: MTPA up to base speed, then field weakening inside the voltage ellipse. Shows power and an efficiency map (copper loss). | ![Torque-speed](docs/img/torque-speed.png) |
-| **Field**: \|B\| colours and flux lines over the full machine, animated over rotor position. | ![Field](docs/img/field.png) |
-| **Compare**: design variants side by side (peak torque within the current limit, ripple). | ![Compare](docs/img/compare.png) |
-| **Table**: every solved point. Copy as CSV with one click. | ![Table](docs/img/table.png) |
+| **Torque-speed**: MTPA up to base speed, then field weakening inside the voltage ellipse. Shows power and an efficiency map with copper and iron loss. | ![Torque-speed](docs/img/torque-speed.png) |
+| **Field**: \|B\| colours and flux lines over the full machine, animated over rotor position. **Magnets** colours each magnet element by its margin to the knee; red means it would demagnetise. | ![Field](docs/img/field.png) |
+| **Compare**: design variants side by side: peak torque within the current limit, ripple, cogging, back-EMF and magnet margin. | ![Compare](docs/img/compare.png) |
+| **Table**: every solved point with Ld and Lq. Copy as CSV with one click. | ![Table](docs/img/table.png) |
+
+The **Machine constants** panel lists λpm, the back-EMF constant, cogging, phase resistance, Ld/Lq,
+saliency, characteristic current, the knee field and the steel mass. **Copy MATLAB tables** gives
+the flux-map lookup tables (Ψd, Ψq, torque, Ld, Lq, iron-loss coefficients) as a MATLAB / Octave
+script for a drive or system model.
+
+| Ld map | Magnet margin at the peak-torque point |
+|---|---|
+| ![Ld map](docs/img/maps-ld.png) | ![Demagnetisation check](docs/img/demag.png) |
 
 ### Drive limits
 
@@ -193,8 +205,8 @@ magcraft-cli drive   motor_results/20261209_101500 # torque-speed of a finished 
 
 - A **project** is one readable JSON file (`*.magcraft.json`) that holds the machine, materials, sweep and drive settings.
 - Every **run** is a folder next to the project (`<project>_results/<YYYYMMDD_HHMMSS>/`) with
-  `results.json`, `summary.csv`, `waveforms.csv` and `log.txt`. The CSV files open directly in Excel,
-  MATLAB, Python or any other tool.
+  `results.json`, `summary.csv`, `waveforms.csv`, `lut.m` and `log.txt`. The CSV files open directly in Excel,
+  MATLAB, Python or any other tool. `lut.m` holds the lookup tables as a MATLAB / Octave script.
 
 ## Method
 
@@ -208,7 +220,14 @@ MagCraft is written from public textbook theory. It contains no vendor data, fil
 - periodic or antiperiodic sector boundaries and a sliding rotor–stator joint in the air gap
 - torque by Arkkio's method over the air-gap band; flux linkage from the coil-side averages of A
 - the mesher builds a constrained Delaunay triangulation ([spade](https://github.com/Stoeoef/spade)) with a radial size field and smoothing
-- drive analysis: MTPA, the voltage-ellipse field-weakening envelope, and copper-loss efficiency
+- no load: zero-current solves over one electrical period; back-EMF from the Fourier series of the flux linkage,
+  cogging torque, and the radial air-gap flux density along the gap
+- iron loss: Bertotti's separation `p = kh f B² + kc (f B)² + ke (f B)^1.5` (W/kg), applied to every harmonic
+  of both flux-density components in every steel element, then scaled to any speed
+- demagnetisation: the field along the magnetisation direction, compared with the knee at 0.9 Hcj(T)
+- apparent inductances `Ld = (λd − λpm) / id` and `Lq = λq / iq`
+- drive analysis: MTPA, the voltage-ellipse field-weakening envelope, and efficiency from copper and iron loss
+  (magnet eddy current, AC copper and mechanical losses are not included)
 
 It is a design and teaching tool. Check important results against measurements or other software.
 

@@ -2,7 +2,7 @@
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, DragValue, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
 use magcraft_core::materials::material_names;
-use magcraft_core::sweep::{design_variants, sweep_positions};
+use magcraft_core::sweep::{design_variants, solve_counts, sweep_positions};
 use magcraft_core::util::{default_threads, fmt_g, join_list, parse_list};
 use magcraft_core::winding::{phase_name, sector_symmetry, winding_factor, winding_layout};
 use magcraft_core::{
@@ -353,6 +353,15 @@ impl App {
                 let n = sweep_positions(&p.sweep, st).len();
                 ui.label(RichText::new(format!("{n} positions, mesh step {:.3} deg elec", st)).color(pal.muted).size(12.5));
             }
+            ui.add_space(4.0);
+            if w::toggle(ui, pal, &mut p.sweep.iron_loss, "Iron loss").changed() {
+                changed = true;
+            }
+            ui.label(
+                RichText::new("Adds about 36 positions over one electrical period to every current point, so the sweep takes about twice as long. Needed for the iron loss and the full efficiency map.")
+                    .color(pal.muted)
+                    .size(12.0),
+            );
         });
         w::card(ui, pal, |ui| {
             w::card_header(ui, pal, Icon::Layers, "Design variable");
@@ -562,8 +571,8 @@ impl App {
                                 geo = true;
                             }
                             ui.end_row();
-                            w::prop_label(ui, pal, "Br temp. coef.", "Relative change of Br per kelvin, e.g. -0.0012 for NdFeB");
-                            if ui.add(DragValue::new(&mut m.br_temp_coef).range(-0.01..=0.01).speed(0.00005).max_decimals(5).suffix(" 1/K")).changed() {
+                            w::prop_label(ui, pal, "Br temp. coef.", "Change of Br per kelvin, e.g. -0.12 %/K for NdFeB");
+                            if ui.add(DragValue::new(&mut m.br_temp_coef).range(-1.0..=1.0).speed(0.002).max_decimals(3).suffix(" %/K")).changed() {
                                 changed = true;
                                 geo = true;
                             }
@@ -574,9 +583,48 @@ impl App {
                                 geo = true;
                             }
                             ui.end_row();
+                            w::prop_label(ui, pal, "Hcj at 20 \u{00b0}C", "Intrinsic coercivity; the demagnetisation check uses a knee at 0.9 Hcj");
+                            let mut h = m.hcj / 1000.0;
+                            if ui.add(DragValue::new(&mut h).range(0.0..=5000.0).speed(5.0).max_decimals(0).suffix(" kA/m")).changed() {
+                                m.hcj = h * 1000.0;
+                                changed = true;
+                            }
+                            ui.end_row();
+                            w::prop_label(ui, pal, "Hcj temp. coef.", "Change of Hcj per kelvin, e.g. -0.55 %/K for NdFeB, +0.3 %/K for ferrite");
+                            if ui.add(DragValue::new(&mut m.hcj_temp_coef).range(-2.0..=2.0).speed(0.005).max_decimals(3).suffix(" %/K")).changed() {
+                                changed = true;
+                            }
+                            ui.end_row();
+                        }
+                        if m.kind == MaterialKind::Steel {
+                            w::prop_label(ui, pal, "Density", "For the steel mass and the iron loss");
+                            if ui.add(DragValue::new(&mut m.density).range(1000.0..=20000.0).speed(10.0).max_decimals(0).suffix(" kg/m\u{00b3}")).changed() {
+                                changed = true;
+                            }
+                            ui.end_row();
+                            for (lab, tip, v, sp) in [
+                                ("Hysteresis kh", "W/kg = kh f B\u{00b2} + kc (f B)\u{00b2} + ke (f B)^1.5", &mut m.kh, 0.0005),
+                                ("Eddy current kc", "Classical eddy-current term; about \u{03c0}\u{00b2} \u{03c3} d\u{00b2} / (6 \u{03c1}) for sheet thickness d", &mut m.kc, 0.000002),
+                                ("Excess ke", "Excess (anomalous) loss term", &mut m.ke, 0.00002),
+                            ] {
+                                w::prop_label(ui, pal, lab, tip);
+                                if ui.add(DragValue::new(v).range(0.0..=1.0).speed(sp).max_decimals(6)).changed() {
+                                    changed = true;
+                                }
+                                ui.end_row();
+                            }
                         }
                     });
                     if m.kind == MaterialKind::Steel {
+                        ui.label(
+                            RichText::new(format!(
+                                "Loss: {:.2} W/kg at 1.5 T, 50 Hz;  {:.1} W/kg at 1 T, 400 Hz",
+                                m.loss_density(50.0, 1.5),
+                                m.loss_density(400.0, 1.0)
+                            ))
+                            .color(pal.muted)
+                            .size(12.0),
+                        );
                         if self.bh_for != m.name {
                             self.bh_for = m.name.clone();
                             self.bh_text = m.bh.iter().map(|(h, b)| format!("{} {}", fmt_g(*h), fmt_g(*b))).collect::<Vec<_>>().join("\n");
@@ -610,11 +658,17 @@ impl App {
                         match m.kind {
                             MaterialKind::Magnet => {
                                 w::kv(ui, pal, "Br at 20 \u{00b0}C", format!("{:.3} T", m.br));
-                                w::kv(ui, pal, "Temp. coefficient", format!("{:.3} %/K", m.br_temp_coef * 100.0));
+                                w::kv(ui, pal, "Br temp. coefficient", format!("{:.3} %/K", m.br_temp_coef));
                                 w::kv(ui, pal, "Recoil \u{03bc}r", format!("{:.3}", m.mu_r));
+                                w::kv(ui, pal, "Hcj at 20 \u{00b0}C", format!("{:.0} kA/m", m.hcj / 1000.0));
+                                w::kv(ui, pal, "Hcj temp. coefficient", format!("{:.2} %/K", m.hcj_temp_coef));
                             }
                             MaterialKind::Steel => {
                                 w::kv(ui, pal, "B-H points", format!("{}", m.bh.len()));
+                                w::kv(ui, pal, "Density", format!("{:.0} kg/m\u{00b3}", m.density));
+                                w::kv(ui, pal, "Loss at 1.5 T, 50 Hz", format!("{:.2} W/kg", m.loss_density(50.0, 1.5)));
+                                w::kv(ui, pal, "Loss at 1 T, 400 Hz", format!("{:.1} W/kg", m.loss_density(400.0, 1.0)));
+                                w::kv(ui, pal, "kh, kc, ke", format!("{}, {}, {}", fmt_g(m.kh), fmt_g(m.kc), fmt_g(m.ke)));
                             }
                             _ => {
                                 w::kv(ui, pal, "\u{03bc}r", format!("{:.3}", m.mu_r));
@@ -945,7 +999,10 @@ impl App {
         let npos = self.mesh.as_ref().map(|m| sweep_positions(&p.sweep, m.step_elec_deg()).len());
         let nvar = design_variants(p).len();
         let grid = a1.len() * a2.len();
-        let total = npos.map(|n| n * grid * nvar);
+        let total = self.mesh.as_ref().map(|m| {
+            let (per_point, no_load) = solve_counts(&p.sweep, m.step_elec_deg(), p.sweep.iron_loss);
+            (per_point * grid + no_load) * nvar
+        });
         let th = if p.sweep.threads > 0 { p.sweep.threads as usize } else { default_threads() };
         tile_row(
             ui,

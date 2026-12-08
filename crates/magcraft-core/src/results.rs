@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
+use crate::model::CoreLoss;
 use crate::project::{CurrentMode, DriveSettings, Project, SweepSettings};
 use crate::util::{file_safe, fmt_g, read_text, write_text};
 use crate::{Error, Result, PI};
@@ -29,11 +30,32 @@ pub struct PointSeries {
     pub converged: bool,
     pub seconds: f64,
     pub done: bool,
+    /// iron loss coefficients (see `CoreLoss`); all zero = not computed
+    pub core: CoreLoss,
+    /// magnet: lowest field along the magnetisation, A/m
+    pub h_min: f64,
+    /// magnet: lowest (H + knee field), A/m; negative = past the knee
+    pub margin: f64,
+    /// magnet area past the knee, %
+    pub demag_pct: f64,
 }
 
 impl PointSeries {
     pub fn new(id: f64, iq: f64) -> Self {
-        Self { id, iq, converged: true, ..Default::default() }
+        Self { id, iq, converged: true, h_min: f64::NAN, margin: f64::NAN, ..Default::default() }
+    }
+    /// iron loss (stator W, rotor W) at an electrical frequency
+    pub fn iron_loss(&self, f: f64) -> (f64, f64) {
+        iron_loss_at(&self.core, f)
+    }
+    pub fn has_iron_loss(&self) -> bool {
+        self.core.iter().any(|c| *c != 0.0)
+    }
+    /// apparent inductances (H): Ld = (lam_d - lam_pm) / id, Lq = lam_q / iq; NaN near zero current
+    pub fn inductance(&self, lam_pm: f64) -> (f64, f64) {
+        let ld = if self.id.abs() > 1e-6 && lam_pm.is_finite() { (self.ld_mean - lam_pm) / self.id } else { f64::NAN };
+        let lq = if self.iq.abs() > 1e-6 { self.lq_mean / self.iq } else { f64::NAN };
+        (ld, lq)
     }
     pub fn summarize(&mut self) {
         if self.torque.is_empty() {
@@ -70,6 +92,149 @@ pub struct VariantResult {
     /// axis2 fastest: index = i1 * n2 + i2
     pub points: Vec<PointSeries>,
     pub error: String,
+    /// open-circuit run over one electrical period
+    pub noload: Option<NoLoad>,
+    /// magnet knee field at the magnet temperature, A/m
+    pub knee: f64,
+    /// steel mass of the full machine, kg
+    pub mass_stator: f64,
+    pub mass_rotor: f64,
+}
+
+/// Iron loss (stator W, rotor W) from the coefficients at an electrical frequency f (Hz).
+pub fn iron_loss_at(c: &CoreLoss, f: f64) -> (f64, f64) {
+    let f = f.abs();
+    let fs = f.powf(1.5);
+    (c[0] * f + c[1] * f * f + c[2] * fs, c[3] * f + c[4] * f * f + c[5] * fs)
+}
+
+/// Open-circuit (zero current) results over one electrical period.
+#[derive(Debug, Clone, Default)]
+pub struct NoLoad {
+    /// deg elec, evenly spaced over 360
+    pub phi: Vec<f64>,
+    /// cogging torque, N m
+    pub torque: Vec<f64>,
+    pub lam_a: Vec<f64>,
+    pub lam_b: Vec<f64>,
+    pub lam_c: Vec<f64>,
+    /// magnet flux linkage (mean lambda_d), Wb
+    pub lam_pm: f64,
+    /// radial air-gap flux density over one electrical period: angle (deg elec), Br (T)
+    pub gap_angle: Vec<f64>,
+    pub gap_b: Vec<f64>,
+    pub core: CoreLoss,
+    pub h_min: f64,
+    pub margin: f64,
+}
+
+/// Fourier series of one evenly sampled period: (peak amplitude, phase rad) for h = 0..=n/2.
+pub fn fourier(y: &[f64]) -> Vec<(f64, f64)> {
+    let n = y.len();
+    let mut out = Vec::with_capacity(n / 2 + 1);
+    for h in 0..=n / 2 {
+        let (mut re, mut im) = (0.0, 0.0);
+        for (k, v) in y.iter().enumerate() {
+            let a = 2.0 * PI * (h * k) as f64 / n as f64;
+            re += v * a.cos();
+            im -= v * a.sin();
+        }
+        let scale = if h == 0 || 2 * h == n { 1.0 } else { 2.0 } / n as f64;
+        out.push((scale * re.hypot(im), im.atan2(re)));
+    }
+    out
+}
+
+/// Back-EMF and cogging figures derived from the no-load run.
+#[derive(Debug, Clone, Default)]
+pub struct EmfSummary {
+    /// rpm the EMF figures refer to
+    pub speed: f64,
+    /// phase EMF waveforms (V) at `phi`
+    pub phi: Vec<f64>,
+    pub e_abc: [Vec<f64>; 3],
+    /// phase EMF harmonics, peak V, index = order (0 unused)
+    pub harmonics: Vec<f64>,
+    pub phase_rms: f64,
+    pub line_rms: f64,
+    /// %, of the phase EMF
+    pub thd: f64,
+    /// N m peak to peak
+    pub cogging_pp: f64,
+    /// peak V per 1000 rpm of the fundamental (phase)
+    pub ke_peak_per_krpm: f64,
+    /// air-gap Br fundamental (T peak) and its THD (%)
+    pub gap_b1: f64,
+    pub gap_thd: f64,
+}
+
+impl NoLoad {
+    /// EMF at a speed (rpm), smoothed through the Fourier series of the flux linkage.
+    pub fn emf(&self, pole_pairs: i32, rpm: f64) -> EmfSummary {
+        let mut s = EmfSummary { speed: rpm, phi: self.phi.clone(), ..Default::default() };
+        let n = self.phi.len();
+        if n < 8 {
+            return s;
+        }
+        let we = rpm * 2.0 * PI / 60.0 * pole_pairs as f64;
+        let mut fa = Vec::new();
+        for (ph, lam) in [&self.lam_a, &self.lam_b, &self.lam_c].into_iter().enumerate() {
+            let f = fourier(lam);
+            // e = d lambda / dt = we d lambda / d theta;  lambda_h cos(h th + ph) -> -h we lambda_h sin(h th + ph)
+            s.e_abc[ph] = self
+                .phi
+                .iter()
+                .map(|p| {
+                    let th = p * PI / 180.0;
+                    f.iter().enumerate().skip(1).map(|(h, (a, phs))| -(h as f64) * we * a * (h as f64 * th + phs).sin()).sum()
+                })
+                .collect();
+            if ph == 0 {
+                fa = f;
+            }
+        }
+        s.harmonics = fa.iter().enumerate().map(|(h, (a, _))| h as f64 * we * a).collect();
+        let rms = |v: &[f64]| (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt();
+        s.phase_rms = rms(&s.e_abc[0]);
+        let ab: Vec<f64> = s.e_abc[0].iter().zip(&s.e_abc[1]).map(|(a, b)| a - b).collect();
+        s.line_rms = rms(&ab);
+        let e1 = s.harmonics.get(1).copied().unwrap_or(0.0);
+        let hi: f64 = s.harmonics.iter().skip(2).map(|x| x * x).sum::<f64>().sqrt();
+        s.thd = if e1 > 0.0 { 100.0 * hi / e1 } else { 0.0 };
+        s.ke_peak_per_krpm = if rpm > 0.0 { e1 / rpm * 1000.0 } else { 0.0 };
+        let lo = self.torque.iter().cloned().fold(f64::INFINITY, f64::min);
+        let hi_t = self.torque.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        s.cogging_pp = if hi_t >= lo { hi_t - lo } else { 0.0 };
+        if self.gap_b.len() >= 8 {
+            let g = fourier(&self.gap_b);
+            s.gap_b1 = g.get(1).map(|x| x.0).unwrap_or(0.0);
+            let gh: f64 = g.iter().skip(2).map(|x| x.0 * x.0).sum::<f64>().sqrt();
+            s.gap_thd = if s.gap_b1 > 0.0 { 100.0 * gh / s.gap_b1 } else { 0.0 };
+        }
+        s
+    }
+}
+
+impl VariantResult {
+    /// magnet flux linkage: from the no-load run, else the point nearest zero current
+    pub fn lam_pm(&self) -> f64 {
+        if let Some(n) = &self.noload {
+            return n.lam_pm;
+        }
+        self.points
+            .iter()
+            .filter(|p| p.done)
+            .min_by(|a, b| a.current().partial_cmp(&b.current()).unwrap_or(std::cmp::Ordering::Equal))
+            .filter(|p| p.current() < 1e-6)
+            .map(|p| p.ld_mean)
+            .unwrap_or(f64::NAN)
+    }
+    pub fn has_iron_loss(&self) -> bool {
+        self.points.iter().any(|p| p.done && p.has_iron_loss())
+    }
+    pub fn has_magnet_data(&self) -> bool {
+        self.points.iter().any(|p| p.done && p.margin.is_finite())
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -114,7 +279,8 @@ pub fn native_to_dq(mode: CurrentMode, a1: f64, a2: f64) -> (f64, f64) {
     }
 }
 
-/// Mean quantity on the grid by (i1, i2); which: 0 torque, 1 ripple, 2 lam_d, 3 lam_q. NaN when not solved.
+/// Mean quantity on the grid by (i1, i2); which: 0 torque, 1 ripple, 2 lam_d, 3 lam_q,
+/// 4..6 iron loss coefficients (hysteresis, eddy, excess; stator + rotor). NaN when not solved.
 pub fn grid_value(v: &VariantResult, i1: usize, i2: usize, n2: usize, which: usize) -> f64 {
     let k = i1 * n2 + i2;
     match v.points.get(k) {
@@ -122,7 +288,10 @@ pub fn grid_value(v: &VariantResult, i1: usize, i2: usize, n2: usize, which: usi
             0 => p.t_mean,
             1 => p.t_ripple,
             2 => p.ld_mean,
-            _ => p.lq_mean,
+            3 => p.lq_mean,
+            4 => p.core[0] + p.core[3],
+            5 => p.core[1] + p.core[4],
+            _ => p.core[2] + p.core[5],
         },
         _ => f64::NAN,
     }
@@ -139,6 +308,22 @@ fn s(v: &Value, k: &str) -> String {
 }
 fn b(v: &Value, k: &str, d: bool) -> bool {
     v.get(k).and_then(|x| x.as_bool()).unwrap_or(d)
+}
+fn core6(v: &Value) -> CoreLoss {
+    let a = arr(v, "core");
+    let mut c = [0.0; 6];
+    for (i, x) in a.iter().take(6).enumerate() {
+        c[i] = *x;
+    }
+    c
+}
+/// JSON has no NaN or infinity
+fn num(x: f64) -> Value {
+    if x.is_finite() {
+        json!(x)
+    } else {
+        Value::Null
+    }
 }
 
 impl SweepResult {
@@ -172,6 +357,19 @@ impl SweepResult {
             jv.insert("resistance".into(), json!(v.resistance));
             jv.insert("step_elec".into(), json!(v.step_elec));
             jv.insert("error".into(), json!(v.error));
+            jv.insert("knee".into(), json!(v.knee));
+            jv.insert("mass_stator".into(), json!(v.mass_stator));
+            jv.insert("mass_rotor".into(), json!(v.mass_rotor));
+            if let Some(n) = &v.noload {
+                jv.insert(
+                    "noload".into(),
+                    json!({
+                        "phi": n.phi, "torque": n.torque, "lam_a": n.lam_a, "lam_b": n.lam_b, "lam_c": n.lam_c,
+                        "lam_pm": n.lam_pm, "gap_angle": n.gap_angle, "gap_b": n.gap_b, "core": n.core,
+                        "h_min": num(n.h_min), "margin": num(n.margin),
+                    }),
+                );
+            }
             let ps: Vec<Value> = v
                 .points
                 .iter()
@@ -190,6 +388,14 @@ impl SweepResult {
                     jp.insert("lam_c".into(), json!(p.lam_c));
                     jp.insert("lam_d".into(), json!(p.lam_d));
                     jp.insert("lam_q".into(), json!(p.lam_q));
+                    if p.has_iron_loss() {
+                        jp.insert("core".into(), json!(p.core));
+                    }
+                    if p.margin.is_finite() {
+                        jp.insert("h_min".into(), json!(p.h_min));
+                        jp.insert("margin".into(), json!(p.margin));
+                        jp.insert("demag_pct".into(), json!(p.demag_pct));
+                    }
                     Value::Object(jp)
                 })
                 .collect();
@@ -230,6 +436,22 @@ impl SweepResult {
                 step_elec: f(jv, "step_elec", 0.0),
                 error: s(jv, "error"),
                 points: Vec::new(),
+                knee: f(jv, "knee", 0.0),
+                mass_stator: f(jv, "mass_stator", 0.0),
+                mass_rotor: f(jv, "mass_rotor", 0.0),
+                noload: jv.get("noload").filter(|n| n.is_object()).map(|n| NoLoad {
+                    phi: arr(n, "phi"),
+                    torque: arr(n, "torque"),
+                    lam_a: arr(n, "lam_a"),
+                    lam_b: arr(n, "lam_b"),
+                    lam_c: arr(n, "lam_c"),
+                    lam_pm: f(n, "lam_pm", f64::NAN),
+                    gap_angle: arr(n, "gap_angle"),
+                    gap_b: arr(n, "gap_b"),
+                    core: core6(n),
+                    h_min: f(n, "h_min", f64::NAN),
+                    margin: f(n, "margin", f64::NAN),
+                }),
             };
             for jp in jv.get("points").and_then(|v| v.as_array()).into_iter().flatten() {
                 let mut p = PointSeries {
@@ -246,6 +468,10 @@ impl SweepResult {
                     lam_c: arr(jp, "lam_c"),
                     lam_d: arr(jp, "lam_d"),
                     lam_q: arr(jp, "lam_q"),
+                    core: core6(jp),
+                    h_min: f(jp, "h_min", f64::NAN),
+                    margin: f(jp, "margin", f64::NAN),
+                    demag_pct: f(jp, "demag_pct", 0.0),
                     ..Default::default()
                 };
                 p.summarize();
@@ -257,10 +483,17 @@ impl SweepResult {
     }
 
     pub fn summary_csv(&self, vi: usize) -> String {
-        let mut s = String::from("id_A,iq_A,current_A,torque_mean_Nm,torque_ripple_pp_Nm,lambda_d_Wb,lambda_q_Wb,converged\n");
-        for p in self.variants[vi].points.iter().filter(|p| p.done) {
+        let v = &self.variants[vi];
+        let lam_pm = v.lam_pm();
+        let mut s = String::from(
+            "id_A,iq_A,current_A,torque_mean_Nm,torque_ripple_pp_Nm,lambda_d_Wb,lambda_q_Wb,Ld_H,Lq_H,\
+             fe_hyst_W_per_Hz,fe_eddy_W_per_Hz2,fe_excess_W_per_Hz1.5,magnet_H_min_A_per_m,magnet_margin_A_per_m,demag_area_pct,converged\n",
+        );
+        let opt = |x: f64| if x.is_finite() { g6(x) } else { String::new() };
+        for p in v.points.iter().filter(|p| p.done) {
+            let (ld, lq) = p.inductance(lam_pm);
             s += &format!(
-                "{},{},{},{},{},{},{},{}\n",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
                 g6(p.id),
                 g6(p.iq),
                 g6(p.current()),
@@ -268,8 +501,75 @@ impl SweepResult {
                 g6(p.t_ripple),
                 g6(p.ld_mean),
                 g6(p.lq_mean),
+                opt(ld),
+                opt(lq),
+                g6(p.core[0] + p.core[3]),
+                g6(p.core[1] + p.core[4]),
+                g6(p.core[2] + p.core[5]),
+                opt(p.h_min),
+                opt(p.margin),
+                g6(p.demag_pct),
                 p.converged as i32
             );
+        }
+        s
+    }
+
+    /// Flux-map lookup tables as a MATLAB / Octave script: grid axes, matrices of flux linkage,
+    /// torque, inductance and iron loss coefficients, and the no-load waveforms.
+    pub fn lut_m(&self, vi: usize) -> String {
+        let v = &self.variants[vi];
+        let (n1, n2) = (self.axis1.len(), self.axis2.len());
+        let polar = self.mode() == CurrentMode::Polar;
+        let lam_pm = v.lam_pm();
+        let mut s = String::new();
+        s += &format!("% MagCraft flux-map tables: {}\n", v.label);
+        s += &format!("% run {}  (MagCraft {})\n", self.started, crate::VERSION);
+        s += "% rows follow axis1, columns follow axis2. NaN = not solved.\n";
+        s += "% Units: A (peak), Wb (peak, per phase), N*m, H, W, ohm.\n\n";
+        s += &format!("p = {};                 % pole pairs\n", self.pole_pairs());
+        s += &format!("R = {};          % phase resistance at 20 degC\n", g6(v.resistance));
+        s += &format!("lambda_pm = {};  % magnet flux linkage\n", g6(lam_pm));
+        if polar {
+            s += &format!("I_axis = {};     % current magnitude\n", vec_m(&self.axis1));
+            s += &format!("gamma_axis = {}; % deg from +q towards -d\n", vec_m(&self.axis2));
+        } else {
+            s += &format!("id_axis = {};\n", vec_m(&self.axis1));
+            s += &format!("iq_axis = {};\n", vec_m(&self.axis2));
+        }
+        let mat = |f: &dyn Fn(&PointSeries) -> f64| -> String {
+            let mut m = String::from("[");
+            for i in 0..n1 {
+                for j in 0..n2 {
+                    let x = v.points.get(i * n2 + j).filter(|p| p.done).map(f).unwrap_or(f64::NAN);
+                    m += &(if x.is_finite() { g6(x) } else { "NaN".into() });
+                    m += if j + 1 < n2 { " " } else { "" };
+                }
+                m += if i + 1 < n1 { ";\n  " } else { "" };
+            }
+            m + "]"
+        };
+        s += &format!("\nId = {};\n", mat(&|p| p.id));
+        s += &format!("Iq = {};\n", mat(&|p| p.iq));
+        s += &format!("Psi_d = {};\n", mat(&|p| p.ld_mean));
+        s += &format!("Psi_q = {};\n", mat(&|p| p.lq_mean));
+        s += &format!("Te = {};\n", mat(&|p| p.t_mean));
+        s += &format!("Te_ripple_pp = {};\n", mat(&|p| p.t_ripple));
+        s += &format!("Ld = {};   % (Psi_d - lambda_pm) / Id\n", mat(&|p| p.inductance(lam_pm).0));
+        s += &format!("Lq = {};   % Psi_q / Iq\n", mat(&|p| p.inductance(lam_pm).1));
+        if v.has_iron_loss() {
+            s += "\n% iron loss P = kh*f + kc*f^2 + ke*f^1.5 (W, f = electrical frequency in Hz)\n";
+            s += &format!("Fe_kh = {};\n", mat(&|p| p.core[0] + p.core[3]));
+            s += &format!("Fe_kc = {};\n", mat(&|p| p.core[1] + p.core[4]));
+            s += &format!("Fe_ke = {};\n", mat(&|p| p.core[2] + p.core[5]));
+        }
+        if let Some(n) = &v.noload {
+            s += "\n% open circuit over one electrical period\n";
+            s += &format!("nl_theta_e = {};\n", vec_m(&n.phi));
+            s += &format!("nl_cogging = {};\n", vec_m(&n.torque));
+            s += &format!("nl_psi_a = {};\n", vec_m(&n.lam_a));
+            s += &format!("nl_psi_b = {};\n", vec_m(&n.lam_b));
+            s += &format!("nl_psi_c = {};\n", vec_m(&n.lam_c));
         }
         s
     }
@@ -309,6 +609,8 @@ impl SweepResult {
             };
             write_text(&folder.join(format!("summary{tag}.csv")), &self.summary_csv(i))?;
             write_text(&folder.join(format!("waveforms{tag}.csv")), &self.waveforms_csv(i))?;
+            let lut = if self.variants.len() == 1 { "lut.m".to_string() } else { format!("lut_{:02}.m", i + 1) };
+            write_text(&folder.join(lut), &self.lut_m(i))?;
         }
         Ok(())
     }
@@ -328,6 +630,11 @@ fn g6(v: f64) -> String {
     fmt_g(v)
 }
 
+fn vec_m(v: &[f64]) -> String {
+    let parts: Vec<String> = v.iter().map(|x| if x.is_finite() { g6(*x) } else { "NaN".into() }).collect();
+    format!("[{}]", parts.join(" "))
+}
+
 // ---------------------------------------------------------------- drive analysis
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -343,6 +650,9 @@ pub struct OperatingPoint {
     pub current: f64,
     pub voltage: f64,
     pub cu_loss: f64,
+    pub fe_loss: f64,
+    /// %, NaN at standstill
+    pub efficiency: f64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -358,10 +668,12 @@ pub struct DriveAnalysis {
     pub voltage_limit: f64,
     pub current_limit: f64,
     pub resistance: f64,
-    /// copper-loss efficiency map: eff[i_speed * nt + i_torque], NaN = not reachable
+    /// efficiency map: eff[i_speed * nt + i_torque], NaN = not reachable
     pub map_speed: Vec<f64>,
     pub map_torque: Vec<f64>,
     pub map_eff: Vec<f64>,
+    /// the map includes iron loss
+    pub iron_loss: bool,
     pub note: String,
 }
 
@@ -373,15 +685,28 @@ struct Cand {
     t: f64,
     ld: f64,
     lq: f64,
+    ph: f64,
+    pc: f64,
+    pe: f64,
+}
+
+impl Cand {
+    fn from(id: f64, iq: f64, v: [f64; 6]) -> Self {
+        Cand { id, iq, i: id.hypot(iq), t: v[0], ld: v[1], lq: v[2], ph: v[3], pc: v[4], pe: v[5] }
+    }
+    fn fe(&self, f: f64) -> f64 {
+        self.ph * f + self.pc * f * f + self.pe * f.powf(1.5)
+    }
 }
 
 fn cubic(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) -> f64 {
     p1 + 0.5 * t * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)))
 }
 
-/// Catmull-Rom (bicubic) interpolation of torque, lam_d, lam_q at fractional grid coordinates;
-/// falls back to bilinear where a neighbour is missing.
-pub fn interp_grid(v: &VariantResult, n1: usize, n2: usize, u1: f64, u2: f64) -> Option<[f64; 3]> {
+/// Catmull-Rom (bicubic) interpolation of torque, lam_d, lam_q and the three iron loss
+/// coefficients at fractional grid coordinates; falls back to bilinear where a neighbour is missing.
+pub fn interp_grid(v: &VariantResult, n1: usize, n2: usize, u1: f64, u2: f64) -> Option<[f64; 6]> {
+    let has_fe = v.has_iron_loss();
     let (n1i, n2i) = (n1 as i64, n2 as i64);
     let i0 = (u1.floor() as i64).clamp(0, (n1i - 2).max(0));
     let j0 = (u2.floor() as i64).clamp(0, (n2i - 2).max(0));
@@ -389,9 +714,12 @@ pub fn interp_grid(v: &VariantResult, n1: usize, n2: usize, u1: f64, u2: f64) ->
     let j1 = (j0 + 1).min(n2i - 1);
     let fu = if n1 > 1 { u1 - i0 as f64 } else { 0.0 };
     let fv = if n2 > 1 { u2 - j0 as f64 } else { 0.0 };
-    let mut out = [0.0; 3];
+    let mut out = [0.0; 6];
     for (w, o) in out.iter_mut().enumerate() {
         let which = if w == 0 { 0 } else { w + 1 };
+        if w >= 3 && !has_fe {
+            continue;
+        }
         let g = |a: i64, b: i64| grid_value(v, a as usize, b as usize, n2, which);
         // value with linear extrapolation one cell beyond the edge
         let ci = |a: i64, b: i64| -> f64 {
@@ -484,7 +812,7 @@ pub fn analyze_drive(r: &SweepResult, vi: usize, d: &DriveSettings) -> DriveAnal
             let x1 = r.axis1[i0] + (u1 - i0 as f64) * (r.axis1[i0 + 1] - r.axis1[i0]);
             let x2 = r.axis2[j0] + (u2 - j0 as f64) * (r.axis2[j0 + 1] - r.axis2[j0]);
             let (id, iq) = native_to_dq(mode, x1, x2);
-            cand.push(Cand { id, iq, i: id.hypot(iq), t: val[0], ld: val[1], lq: val[2] });
+            cand.push(Cand::from(id, iq, val));
         }
     }
     if cand.is_empty() {
@@ -515,7 +843,7 @@ pub fn analyze_drive(r: &SweepResult, vi: usize, d: &DriveSettings) -> DriveAnal
             return None;
         }
         let val = interp_grid(v, n1, n2, u1.clamp(0.0, (n1 - 1) as f64), u2.clamp(0.0, (n2 - 1) as f64))?;
-        Some(Cand { id, iq, i: id.hypot(iq), t: val[0], ld: val[1], lq: val[2] })
+        Some(Cand::from(id, iq, val))
     };
     // polar table: current magnitude x angle gamma (from +q towards -d), 0..90 deg
     let imax_grid = cand.iter().map(|c| c.i).fold(0.0, f64::max);
@@ -600,6 +928,8 @@ pub fn analyze_drive(r: &SweepResult, vi: usize, d: &DriveSettings) -> DriveAnal
             op.current = b.i;
             op.voltage = voltage(&b, we);
             op.cu_loss = 1.5 * rr * b.i * b.i;
+            op.fe_loss = b.fe(we / (2.0 * PI));
+            op.efficiency = if op.power > 0.0 { 100.0 * op.power / (op.power + op.cu_loss + op.fe_loss) } else { f64::NAN };
         }
         out.envelope.push(op);
     }
@@ -612,28 +942,30 @@ pub fn analyze_drive(r: &SweepResult, vi: usize, d: &DriveSettings) -> DriveAnal
             }
         }
     }
-    // copper-loss efficiency map
+    // efficiency map: for each torque the feasible point with the least loss
+    out.iron_loss = v.has_iron_loss();
     let (nsp, nt) = (60usize, 40usize);
     out.map_speed = linspace(d.max_speed / nsp as f64, d.max_speed, nsp as i32);
     let tmax = out.max_torque.max(1e-9);
     out.map_torque = linspace(tmax / nt as f64, tmax, nt as i32);
     out.map_eff = vec![f64::NAN; nsp * nt];
-    let mut feas: Vec<(f64, f64)> = Vec::new(); // (torque, current)
+    let mut feas: Vec<(f64, f64)> = Vec::new(); // (torque, loss)
     for si in 0..nsp {
         let rpm = out.map_speed[si];
         let wm = rpm * 2.0 * PI / 60.0;
         let we = wm * p;
+        let fe = we / (2.0 * PI);
         feas.clear();
         for c in &cand {
             if c.t > 0.0 && c.i <= ilim + 1e-9 && voltage(c, we) <= vlim {
-                feas.push((c.t, c.i));
+                feas.push((c.t, 1.5 * rr * c.i * c.i + c.fe(fe)));
             }
         }
         if feas.is_empty() {
             continue;
         }
         feas.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        // suffix minimum of the current over torque >= level
+        // suffix minimum of the loss over torque >= level
         let mut smin = vec![0.0; feas.len()];
         let mut m = f64::MAX;
         for k in (0..feas.len()).rev() {
@@ -646,14 +978,13 @@ pub fn analyze_drive(r: &SweepResult, vi: usize, d: &DriveSettings) -> DriveAnal
             if idx >= feas.len() {
                 continue;
             }
-            let i = smin[idx];
+            let loss = smin[idx];
             let pout = tl * wm;
-            let pcu = 1.5 * rr * i * i;
-            out.map_eff[si * nt + t] = 100.0 * pout / (pout + pcu);
+            out.map_eff[si * nt + t] = 100.0 * pout / (pout + loss);
         }
     }
-    if rr <= 0.0 {
-        out.note = "Phase resistance is zero: the efficiency map is 100 % everywhere.".into();
+    if rr <= 0.0 && !out.iron_loss {
+        out.note = "Phase resistance is zero and there is no iron loss data: the efficiency map is 100 % everywhere.".into();
     }
     out
 }
@@ -661,6 +992,31 @@ pub fn analyze_drive(r: &SweepResult, vi: usize, d: &DriveSettings) -> DriveAnal
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fourier_series() {
+        let n = 36;
+        let y: Vec<f64> = (0..n).map(|k| {
+            let t = 2.0 * PI * k as f64 / n as f64;
+            0.5 + 2.0 * (t + 0.3).cos() + 0.25 * (5.0 * t).sin()
+        }).collect();
+        let f = fourier(&y);
+        assert!((f[0].0 - 0.5).abs() < 1e-12 && (f[1].0 - 2.0).abs() < 1e-12 && (f[5].0 - 0.25).abs() < 1e-12);
+        assert!((f[1].1 - 0.3).abs() < 1e-12 && f[3].0 < 1e-12);
+        // EMF of a pure cosine flux linkage: amplitude = we * lambda
+        let nl = NoLoad {
+            phi: (0..n).map(|k| k as f64 * 10.0).collect(),
+            lam_a: (0..n).map(|k| 0.1 * (k as f64 * 10.0f64).to_radians().cos()).collect(),
+            lam_b: (0..n).map(|k| 0.1 * (k as f64 * 10.0f64 - 120.0).to_radians().cos()).collect(),
+            lam_c: (0..n).map(|k| 0.1 * (k as f64 * 10.0f64 + 120.0).to_radians().cos()).collect(),
+            torque: vec![0.0; n],
+            ..Default::default()
+        };
+        let e = nl.emf(4, 1000.0);
+        let we = 1000.0 * 2.0 * PI / 60.0 * 4.0;
+        assert!((e.harmonics[1] - 0.1 * we).abs() < 1e-9);
+        assert!((e.line_rms - 0.1 * we * 3f64.sqrt() / 2f64.sqrt()).abs() < 1e-6 && e.thd < 1e-9);
+    }
+
     #[test]
     fn spaces() {
         assert_eq!(linspace(0.0, 1.0, 3), vec![0.0, 0.5, 1.0]);
