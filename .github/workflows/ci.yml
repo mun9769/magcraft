@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev
+      - name: Unit tests
+        run: cargo test --release -p magcraft-core
+      - name: Build everything
+        run: cargo build --release --workspace
+      - name: Example sweep from the command line
+        shell: bash
+        run: |
+          ./target/release/magcraft-cli example spm spm.magcraft.json
+          ./target/release/magcraft-cli check spm.magcraft.json
+          ./target/release/magcraft-cli mesh spm.magcraft.json

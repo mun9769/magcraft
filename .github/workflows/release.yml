@@ -1,0 +1,98 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --release --workspace
+      - name: Package
+        shell: pwsh
+        run: |
+          $d = "MagCraft-windows-x64"
+          New-Item -ItemType Directory $d | Out-Null
+          Copy-Item target/release/magcraft.exe, target/release/magcraft-cli.exe, LICENSE $d
+          Copy-Item -Recurse examples "$d/examples"
+          Compress-Archive -Path $d -DestinationPath "$d.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: MagCraft-windows-x64.zip
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - name: Build (Apple Silicon and Intel)
+        run: |
+          cargo build --release --workspace --target aarch64-apple-darwin
+          cargo build --release --workspace --target x86_64-apple-darwin
+      - name: Make universal MagCraft.app
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          case "$VERSION" in [0-9]*) ;; *) VERSION="0.0.0";; esac
+          D=MagCraft-macos
+          APP="$D/MagCraft.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          lipo -create -output "$APP/Contents/MacOS/magcraft" \
+            target/aarch64-apple-darwin/release/magcraft target/x86_64-apple-darwin/release/magcraft
+          lipo -create -output "$D/magcraft-cli" \
+            target/aarch64-apple-darwin/release/magcraft-cli target/x86_64-apple-darwin/release/magcraft-cli
+          cp packaging/macos/MagCraft.icns "$APP/Contents/Resources/"
+          sed "s/@VERSION@/$VERSION/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
+          codesign --force --deep --sign - "$APP"
+          cp -R examples LICENSE "$D/"
+          ditto -c -k --sequesterRsrc --keepParent "$D" MagCraft-macos-universal.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: MagCraft-macos-universal.zip
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev
+      - name: Build
+        run: cargo build --release --workspace
+      - name: Package
+        run: |
+          D=MagCraft-linux-x64
+          mkdir "$D"
+          cp target/release/magcraft target/release/magcraft-cli LICENSE "$D/"
+          cp -R examples "$D/"
+          tar czf "$D.tar.gz" "$D"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: MagCraft-linux-x64.tar.gz
+
+  publish:
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            MagCraft-windows-x64.zip
+            MagCraft-macos-universal.zip
+            MagCraft-linux-x64.tar.gz
+          generate_release_notes: true
