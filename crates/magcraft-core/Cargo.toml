@@ -9,5 +9,5 @@ authors.workspace = true
 [dependencies]
 chrono = "0.4.45"
 faer = { version = "0.24.4", default-features = false, features = ["std", "sparse-linalg"] }
-serde_json = { version = "1.0.157", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order", "float_roundtrip"] }
 spade = "2.15.1"
