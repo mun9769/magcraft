@@ -3,6 +3,7 @@
 //!
 //! Everything here is written from public textbook theory; no vendor data or formats.
 
+pub mod drive_sim;
 pub mod fem;
 pub mod geometry;
 pub mod materials;
@@ -15,6 +16,7 @@ pub mod sweep;
 pub mod util;
 pub mod winding;
 
+pub use drive_sim::{simulate, simulate_design, FluxModel, SimResult, SimSettings, Spectrum, Supply};
 pub use geometry::{build_mesh, check_geometry, MeshedMachine, Part, Region, RegionKind};
 pub use materials::{find_material, library, Material, MaterialKind, Reluctivity};
 pub use model::{abc_to_dq0, dq_to_abc, MachineModel, PointResult, Workspace};

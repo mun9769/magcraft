@@ -270,6 +270,8 @@ pub struct Project {
     pub mesh: MeshSettings,
     pub sweep: SweepSettings,
     pub drive: DriveSettings,
+    /// drive simulation in time (Results > Drive simulation)
+    pub sim: crate::drive_sim::SimSettings,
     pub custom_materials: Vec<Material>,
     pub notes: String,
 }
@@ -834,6 +836,7 @@ impl Project {
         s.insert("priority".into(), json!(self.sweep.priority.key()));
         s.insert("iron_loss".into(), json!(self.sweep.iron_loss));
         r.insert("materials".into(), Value::Array(self.custom_materials.iter().map(material_json).collect()));
+        r.insert("simulation".into(), self.sim.to_value());
         r.insert("notes".into(), json!(self.notes));
         root
     }
@@ -888,6 +891,9 @@ impl Project {
         }
         if let Some(a) = j.get("materials").and_then(|v| v.as_array()) {
             p.custom_materials = a.iter().map(material_from).collect();
+        }
+        if let Some(s) = j.get("simulation") {
+            p.sim = crate::drive_sim::SimSettings::from_value(s);
         }
         p.notes = j.get("notes").and_then(|v| v.as_str()).unwrap_or("").to_string();
         Ok(p)

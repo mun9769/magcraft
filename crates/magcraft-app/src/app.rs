@@ -43,6 +43,7 @@ pub enum RTab {
     NoLoad,
     Waveforms,
     Drive,
+    Simulate,
     Field,
     Compare,
     Table,
@@ -185,6 +186,9 @@ pub struct App {
     pub dv_text: String,
     pub dv_editing: bool,
 
+    /// drive simulation in time (Results > Drive simulation)
+    pub sim: crate::sim_view::SimState,
+
     shot: Option<Screenshot>,
 }
 
@@ -268,6 +272,7 @@ impl App {
             bh_for: String::new(),
             dv_text: String::new(),
             dv_editing: false,
+            sim: Default::default(),
             shot: None,
         };
         app.load_recent();
@@ -320,6 +325,7 @@ impl App {
         self.result = None;
         self.result_folder = None;
         self.drive = None;
+        self.sim.clear();
         self.field = None;
         self.field_want = None;
         self.engine = None;
@@ -776,6 +782,7 @@ impl App {
                     "waveforms" => RTab::Waveforms,
                     "no-load" => RTab::NoLoad,
                     "torque-speed" => RTab::Drive,
+                    "simulation" => RTab::Simulate,
                     "field" => RTab::Field,
                     "compare" => RTab::Compare,
                     "table" => RTab::Table,
@@ -788,6 +795,7 @@ impl App {
 
     fn busy(&self) -> bool {
         self.mesh_job.is_some()
+            || self.sim.busy()
             || self.mesh_request.is_some()
             || self.field_job.is_some()
             || self.field_want.is_some()

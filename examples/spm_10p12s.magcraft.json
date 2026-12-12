@@ -76,5 +76,28 @@
     "phase_resistance": 0.0
   },
   "materials": [],
+  "simulation": {
+    "supply": "current_sources",
+    "current_peak": 50.0,
+    "advance_deg": 90.0,
+    "speed_control": false,
+    "speed_ref": 1500.0,
+    "kp": 0.5,
+    "ki": 20.0,
+    "dc_voltage": 0.0,
+    "band": 2.0,
+    "carrier_hz": 10000.0,
+    "current_bandwidth_hz": 500.0,
+    "mechanical": true,
+    "speed_rpm": 0.0,
+    "inertia": 0.005,
+    "damping": 0.0,
+    "load_const": 0.0,
+    "load_linear": 0.1,
+    "load_quadratic": 0.0,
+    "load_step_time": 0.0,
+    "stop_time": 0.3,
+    "time_step": 0.0001
+  },
   "notes": "Example machine designed for MagCraft: 10 poles, 12 slots, surface magnets, concentrated tooth coils."
 }

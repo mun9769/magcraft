@@ -464,6 +464,7 @@ impl App {
             (Some(Icon::Magnet), "No-load", RTab::NoLoad),
             (Some(Icon::Wave), "Waveforms", RTab::Waveforms),
             (Some(Icon::Speed), "Torque-speed", RTab::Drive),
+            (Some(Icon::Drive), "Drive simulation", RTab::Simulate),
             (Some(Icon::Field), "Field", RTab::Field),
         ];
         if multi {
@@ -487,6 +488,7 @@ impl App {
             RTab::NoLoad => self.tab_noload(ui, &pal, &res, vi),
             RTab::Waveforms => self.tab_waves(ui, &pal, &res, vi),
             RTab::Drive => self.tab_drive(ui, &pal, &res),
+            RTab::Simulate => self.tab_sim(ui, &pal, &res, vi),
             RTab::Field => self.tab_field(ui, &pal, &res),
             RTab::Compare => self.tab_compare(ui, &pal, &res),
             RTab::Table => self.tab_table(ui, &pal, &res, vi),
