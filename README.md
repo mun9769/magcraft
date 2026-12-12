@@ -93,7 +93,7 @@ cargo run --release -p magcraft-cli      # the command line
 
 1. Start MagCraft and click **Example: V-shape IPM** on the start page.
 2. Press **Run sweep** (or **F5**). The 81 current points × 31 rotor positions take a few seconds.
-3. Open **Results**, then look through **Maps**, **No-load**, **Waveforms**, **Torque-speed** and **Field**.
+3. Open **Results**, then look through **Maps**, **No-load**, **Waveforms**, **Torque-speed**, **Drive simulation** and **Field**.
 4. Change a dimension, for example the magnet width under **Rotor**, and run again. Every run is
    kept, so you can switch between them.
 
@@ -157,6 +157,7 @@ the air-gap joint.
 | **No-load**: magnet flux linkage, back-EMF waveforms and harmonics (THD), cogging torque and the air-gap flux density. | ![No-load](docs/img/no-load.png) |
 | **Waveforms**: torque against rotor position, with mean and ripple; flux linkage in abc or dq. | ![Waveforms](docs/img/waveforms.png) |
 | **Torque-speed**: MTPA up to base speed, then field weakening inside the voltage ellipse. Shows power and an efficiency map with copper and iron loss. | ![Torque-speed](docs/img/torque-speed.png) |
+| **Drive simulation**: the motor on a supply with its controller and a load, in time: run-up, inverter ripple, speed control, harmonics. [Step by step below](#drive-simulation-system-level-in-time). | ![Drive simulation](docs/img/simulation.png) |
 | **Field**: \|B\| colours and flux lines over the full machine, animated over rotor position. **Magnets** colours each magnet element by its margin to the knee; red means it would demagnetise. | ![Field](docs/img/field.png) |
 | **Compare**: design variants side by side: peak torque within the current limit, ripple, cogging, back-EMF and magnet margin. | ![Compare](docs/img/compare.png) |
 | **Table**: every solved point with Ld and Lq. Copy as CSV with one click. | ![Table](docs/img/table.png) |
@@ -173,26 +174,93 @@ script for a drive or system model.
 ### Drive simulation (system level, in time)
 
 The **Drive simulation** tab of the results puts the motor on a supply with its controller and a load and
-steps it through time, the way a circuit simulator co-simulates an equivalent-circuit model of a field
-solution. The motor model is the run's own flux maps: flux linkages and torque as functions of the d-q currents.
+steps it through time. It answers the questions a static map cannot: how fast does it start, does the
+current controller hold the current, how much ripple does the inverter add, does the speed loop overshoot.
+The motor model is the run's own flux maps (flux linkages and torque as functions of the d-q currents),
+the way a circuit simulator co-simulates an equivalent-circuit model of a field solution. No extra setup:
+if a sweep has finished, the tab works.
 
-- **Supply**: ideal current sources, a three-phase inverter with **hysteresis-band** current control, or a
-  **PWM** inverter with PI current control in d-q
-- **Rotor position feedback**: the current phasor sits at an advance angle from the rotor d axis
-  (90° is the q axis; the **MTPA** button sets the angle of the highest torque)
-- **Speed**: constant, or from the mechanical equation with inertia, friction and a load (constant with a
-  step time, proportional to speed, proportional to speed squared)
-- **PI speed controller** with a limiter, which sets the current amplitude
-- **Results**: speed, torque and load, phase and d-q currents, line voltage, then over the last electrical
-  period the rms current, torque ripple, power, copper loss, switching frequency and the **harmonics** with THD.
-  Everything exports to CSV.
+#### First run: start against a load (one minute)
 
-![Drive simulation: run-up under PI speed control on a PWM inverter](docs/img/simulation.png)
+1. Run a sweep (or open the **V-shape IPM** example and press **Run sweep**), then open
+   **Results &rarr; Drive simulation**. A first simulation runs by itself with the saved settings.
+2. On the left, under **Drive and load**, set:
 
-A switching inverter needs a time step of a few microseconds. Tune the controller on the ideal sources
-first, which run in milliseconds, then switch to the inverter. The model uses the position-averaged maps,
-so slot ripple and cogging are not in these waveforms (see **Waveforms** and **No-load** for those),
-and the efficiency here counts copper loss only.
+   | Setting | Value | What it means |
+   |---|---|---|
+   | Supply | *Ideal current sources* | the phase currents follow their references exactly; the fastest way to look at the mechanics |
+   | Current | 100 A pk | peak phase current |
+   | Advance angle | 115&deg; | angle of the current ahead of the rotor d axis. 90&deg; is the q axis. Press **MTPA** and MagCraft sets the angle that gives the most torque at this current |
+   | Speed | *From the load* | the speed follows from torque, load and inertia. *Constant* fixes it instead |
+   | Inertia | 0.02 kg&middot;m&sup2; | rotor plus load |
+   | Load: per speed | 0.3 N&middot;m&middot;s | load torque = constant + this &times; speed (rad/s) + the next &times; speed&sup2; |
+   | Stop time / Time step | 400 ms / 100 &micro;s | the line below shows the number of steps |
+
+3. Press **Run simulation**. It takes a few milliseconds.
+
+![Run-up on ideal current sources: speed, torque against load, phase currents, harmonics](docs/img/sim-run-up.png)
+
+How to read the page:
+
+- **Tiles**: speed at the end, torque, rms phase current and efficiency over the last electrical period.
+  The tags under them give the torque ripple, output power, copper loss and line voltage.
+- **Speed** and **Torque**: the motor torque (orange) is constant here because the current is; the load
+  (blue) grows with the speed until the two meet. That crossing is the steady speed.
+- **Waveforms**: opens on the last three electrical periods. Drag to pan, scroll to zoom, double-click to
+  reset. Switch between **Phase currents** (with the reference of phase a), **d / q** and **Line voltage**.
+- **Harmonics**: the spectrum of the phase current or the line voltage over the last period, in percent of
+  the fundamental, with the THD.
+- **Export CSV** writes every curve and the spectrum into the run's folder.
+
+#### An inverter with hysteresis-band current control
+
+Change **Supply** to *Inverter, hysteresis band*, set **Band width** 5 A, **Speed** *Constant* 1500 rpm,
+and use a short step: stop 40 ms, step 2 &micro;s. Each inverter leg now switches between +Vdc/2 and
+-Vdc/2 whenever its phase current leaves the band around the reference.
+
+![Hysteresis-band inverter: currents inside the band](docs/img/sim-hysteresis.png)
+
+The currents zigzag around their references, and the torque carries the same ripple (4.7 N&middot;m here).
+Switch both lower cards to **Line voltage** to see what the inverter puts on the motor: pulses of
+&plusmn;Vdc, a fundamental of 155 V rms, and a switching frequency of 9.3 kHz that the band sets by itself.
+
+![Line voltage of the hysteresis inverter and its spectrum](docs/img/sim-hysteresis-voltage.png)
+
+A narrower band gives less ripple and more switching; a wider one the opposite. Try 2 A and 10 A.
+**DC link voltage** 0 means "the voltage of the Drive limits page".
+
+#### PWM inverter with a speed controller
+
+Set **Supply** to *Inverter, PWM + PI current*, **Speed** *From the load*, tick **PI controller sets the
+current** and enter a **Speed reference** of 2000 rpm. The **Current limit** (120 A) is now the most the
+controller may ask for. Add a **Load: constant** of 15 N&middot;m with **Constant load from** 0.3 s to
+see a load step. Stop 500 ms, step 5 &micro;s.
+
+![PWM inverter under PI speed control: run-up, overshoot and a load step](docs/img/simulation.png)
+
+The motor accelerates at the current limit, overshoots the reference a little, settles, and at 0.3 s the
+extra load pulls the speed down until the controller raises the torque. The **d / q** view shows the
+controller's current command (dashed) and the d and q currents that follow it:
+
+![d-q currents and the current command](docs/img/sim-speed-control-dq.png)
+
+Tuning: a larger **Kp** reacts faster, a larger **Ki** removes the remaining error sooner but overshoots
+more. **Current loop bandwidth** sets the PI current controllers (Kp = bandwidth &times; L,
+Ki = bandwidth &times; R); keep it a few times below the carrier frequency.
+
+#### Good to know
+
+- **Time step.** Ideal current sources are fine with 100 &micro;s. A switching inverter needs a step well
+  below its switching period: 2 to 5 &micro;s. With a longer step the PWM inverter is averaged (no ripple)
+  and a note says so; the hysteresis inverter warns when the current can leave the band within one step.
+  Tune on the ideal sources first, then switch to the inverter.
+- **Harmonics** need at least one electrical period at the final speed, otherwise the card says so.
+- **What is in the model.** The maps are averaged over the rotor position, so slot ripple and cogging are
+  not in these waveforms (see **Waveforms** and **No-load** for those). The efficiency counts copper loss only.
+- Currents beyond the swept range are continued with constant inductances, and a note tells you. Sweep a
+  wider current range for a saturated answer.
+- The settings are saved in the project file, and the same run is available without the window:
+  `magcraft-cli simulate <results folder> supply=pwm ref=2000 ...` (see **Command line**).
 
 ### Drive limits
 

@@ -88,8 +88,9 @@ fn main() -> eframe::Result {
         vp = vp.with_icon(std::sync::Arc::new(i));
     }
     if args.screenshot.is_some() {
-        vp = vp.with_resizable(false);
+        // the capture has the size asked for, also on a screen smaller than it
+        vp = vp.with_resizable(false).with_clamp_size_to_monitor_size(false).with_max_inner_size(size).with_position([0.0, 0.0]);
     }
-    let opts = eframe::NativeOptions { viewport: vp, centered: true, ..Default::default() };
+    let opts = eframe::NativeOptions { viewport: vp, centered: args.screenshot.is_none(), ..Default::default() };
     eframe::run_native("MagCraft", opts, Box::new(move |cc| Ok(Box::new(App::new(cc, args)))))
 }

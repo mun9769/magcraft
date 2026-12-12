@@ -37,6 +37,11 @@ impl SimState {
     pub fn busy(&self) -> bool {
         self.job.is_some()
     }
+    /// Picks the waveform (0 phase currents, 1 d-q, 2 line voltage) and the spectrum (0 current, 1 voltage).
+    pub fn show(&mut self, wave: usize, spec: usize) {
+        self.wave = wave;
+        self.spec = spec;
+    }
 }
 
 /// At most about `max` points: each bucket gives its lowest and highest value, so switching

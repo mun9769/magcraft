@@ -765,6 +765,9 @@ impl App {
                 self.field_canvas.demag = true;
             }
             "materials" => self.field_canvas.show_field = false,
+            // "simulation:dq", "simulation:voltage": the lower plots of the drive simulation
+            "dq" => self.sim.show(1, 0),
+            "voltage" => self.sim.show(2, 1),
             _ => {}
         }
         self.page = match p {
