@@ -170,30 +170,6 @@ script for a drive or system model.
 |---|---|
 | ![Ld map](docs/img/maps-ld.png) | ![Demagnetisation check](docs/img/demag.png) |
 
-### Drive simulation (system level, in time)
-
-The **Drive simulation** tab of the results puts the motor on a supply with its controller and a load and
-steps it through time, the way a circuit simulator co-simulates an equivalent-circuit model of a field
-solution. The motor model is the run's own flux maps: flux linkages and torque as functions of the d-q currents.
-
-- **Supply**: ideal current sources, a three-phase inverter with **hysteresis-band** current control, or a
-  **PWM** inverter with PI current control in d-q
-- **Rotor position feedback**: the current phasor sits at an advance angle from the rotor d axis
-  (90° is the q axis; the **MTPA** button sets the angle of the highest torque)
-- **Speed**: constant, or from the mechanical equation with inertia, friction and a load (constant with a
-  step time, proportional to speed, proportional to speed squared)
-- **PI speed controller** with a limiter, which sets the current amplitude
-- **Results**: speed, torque and load, phase and d-q currents, line voltage, then over the last electrical
-  period the rms current, torque ripple, power, copper loss, switching frequency and the **harmonics** with THD.
-  Everything exports to CSV.
-
-![Drive simulation: run-up under PI speed control on a PWM inverter](docs/img/simulation.png)
-
-A switching inverter needs a time step of a few microseconds. Tune the controller on the ideal sources
-first, which run in milliseconds, then switch to the inverter. The model uses the position-averaged maps,
-so slot ripple and cogging are not in these waveforms (see **Waveforms** and **No-load** for those),
-and the efficiency here counts copper loss only.
-
 ### Drive limits
 
 DC-link voltage, current limit, maximum speed and phase resistance. The phase resistance is
@@ -221,8 +197,6 @@ magcraft-cli check   motor.magcraft.json          # geometry check
 magcraft-cli run     motor.magcraft.json --threads 8
 magcraft-cli point   motor.magcraft.json -60 80   # one operating point
 magcraft-cli drive   motor_results/20261209_101500 # torque-speed of a finished run
-magcraft-cli simulate motor_results/20261209_101500 supply=pwm ref=2000 J=0.02 k=0.2 ipk=120 advance=115 stop=0.4 step=5e-6
-                                                 # drive simulation in time: PWM inverter, PI speed control
 ```
 
 ---
