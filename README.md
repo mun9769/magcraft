@@ -178,6 +178,40 @@ the last sweep, without solving again.
 
 ![Drive page](docs/img/drive.png)
 
+### Twin Builder sheet
+
+**Results → Twin Builder** is a block diagram editor in the manner of Ansys Twin Builder's
+schematic: blocks from a library on a sheet, wired pin to pin, simulated in time, with scopes that
+draw while the simulation runs.
+
+![The solved design on an inverter with speed control](docs/img/twin-design.png)
+
+1. **Examples** loads a finished sheet. *This design on an inverter* puts the machine you just
+   solved (its finite-element flux maps, block `FEMOTOR`) behind a three-phase bridge with
+   hysteresis current control and a PI speed loop; the current limit, load and inertia are sized
+   from the maps.
+2. Click a library entry to add a block; **drag from a pin to another pin** to wire. Blue wires
+   carry signals, dark wires are circuit connections.
+3. Double-click a block for its parameters (`10m`, `4.7k`, `2*pi*50` are understood).
+4. **Run (F5).** Scopes fill in while it runs; double-click a scope for the large view with zoom,
+   pan and a legend. Add as many `SCOPE` blocks as you like (1 to 6 inputs each).
+
+`R` rotates, `Del` deletes, `Ctrl+Z` undoes, `Ctrl+D` duplicates, the wheel zooms, right-drag pans.
+
+| Library | Blocks |
+|---|---|
+| Sources | `CONST`, `STEP`, `SINE`, `PULSE`, `TRIANG`, `SAWTOOTH`, `TIME`* |
+| Continuous, signal processing | `GAIN`, `INTG`, `DIFF`, `GS`, `PI`*, `SUM`, `MUL`, `NEG`, `LIMIT`, `COMP`, `TPH`, `MAX`, `MIN`, `FCT`, `SAH`, `UNITDELAY`, `ABC2DQ`*, `DQ2ABC`* |
+| Circuit | `R`, `L`, `C`, `GND`, `E`, `EC`, `I`, `D`, `IGBT`, `S`, `INV3`*, `VM`, `AM` |
+| Machines | `FEMOTOR`* (this design), `SYMP` (PM synchronous, by parameters), `DCMP` (PM DC) |
+
+Block names, quantities and defaults follow Twin Builder's Basic Elements library; \* marks
+MagCraft's own blocks. The solver is fixed-step: signal blocks in dependency order, the circuit by
+nodal analysis with backward Euler, the factorised matrix kept per switch state, so the examples
+run at a few million steps per second. Sheets are saved as `.m2dtwin` text.
+
+![Sine PWM inverter example](docs/img/twin-inverter.png)
+
 ### Three styles
 
 **Clean** (light), **Ocean** (light with a dark navigation bar) and **Graphite** (dark grey).

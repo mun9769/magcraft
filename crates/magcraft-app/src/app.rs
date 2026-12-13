@@ -46,6 +46,7 @@ pub enum RTab {
     Field,
     Compare,
     Table,
+    Twin,
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +126,8 @@ pub struct App {
     pub dirty: bool,
     pub page: Page,
     pub rtab: RTab,
+    /// block diagram sheet (Results > Twin Builder)
+    pub twin: crate::twin_view::TwinState,
     recent: Vec<PathBuf>,
     toasts: Vec<Toast>,
     show_about: bool,
@@ -219,6 +222,7 @@ impl App {
             dirty: false,
             page: Page::Welcome,
             rtab: RTab::Maps,
+            twin: Default::default(),
             recent: Vec::new(),
             toasts: Vec::new(),
             show_about: false,
@@ -779,6 +783,11 @@ impl App {
                     "field" => RTab::Field,
                     "compare" => RTab::Compare,
                     "table" => RTab::Table,
+                    "twin" => {
+                        // "twin:3": that example, run
+                        self.twin.auto = sub.parse().ok();
+                        RTab::Twin
+                    }
                     _ => RTab::Maps,
                 };
                 Page::Results
@@ -793,6 +802,7 @@ impl App {
             || self.field_want.is_some()
             || self.runner.running()
             || self.field_play
+            || self.twin.busy()
     }
 
     fn handle_screenshot(&mut self, ctx: &egui::Context) {

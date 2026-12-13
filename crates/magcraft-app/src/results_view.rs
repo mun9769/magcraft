@@ -470,6 +470,7 @@ impl App {
             tabs.push((Some(Icon::Compare), "Compare", RTab::Compare));
         }
         tabs.push((Some(Icon::Table), "Table", RTab::Table));
+        tabs.push((Some(Icon::Wave), "Twin Builder", RTab::Twin));
         if !multi && self.rtab == RTab::Compare {
             self.rtab = RTab::Maps;
         }
@@ -490,6 +491,7 @@ impl App {
             RTab::Field => self.tab_field(ui, &pal, &res),
             RTab::Compare => self.tab_compare(ui, &pal, &res),
             RTab::Table => self.tab_table(ui, &pal, &res, vi),
+            RTab::Twin => self.tab_twin(ui, &pal, &res, vi),
         }
     }
 

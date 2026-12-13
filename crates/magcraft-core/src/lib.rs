@@ -4,6 +4,7 @@
 //! Everything here is written from public textbook theory; no vendor data or formats.
 
 pub mod fem;
+pub mod flux_model;
 pub mod geometry;
 pub mod materials;
 pub mod mesher;
@@ -12,9 +13,11 @@ pub mod pchip;
 pub mod project;
 pub mod results;
 pub mod sweep;
+pub mod twin;
 pub mod util;
 pub mod winding;
 
+pub use flux_model::{FluxModel, FluxPoint};
 pub use geometry::{build_mesh, check_geometry, MeshedMachine, Part, Region, RegionKind};
 pub use materials::{find_material, library, Material, MaterialKind, Reluctivity};
 pub use model::{abc_to_dq0, dq_to_abc, MachineModel, PointResult, Workspace};
